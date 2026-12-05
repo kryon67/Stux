@@ -8,7 +8,7 @@
       ripple + hover effects, config saving, resize grip, scale, theme presets,
       settings tab and a round open button for mobile.
     Themes: Stux, Zelqyn, Soul, Jupiter, Serty (+ Custom)
-    Show / hide the window: RightControl (changeable in Settings)
+    Show / hide the window: RightControl (changeable in Settsings)
 ]]
 
 ---------------------------------------------------------------------
@@ -2270,9 +2270,24 @@ function Library:CreateWindow(opts)
     -- accent colored parts stay solid, and text gets a soft black
     -- outline when it is very see-through so it stays readable.
     -----------------------------------------------------------------
+    local function lum(c)
+        return c.R * 0.299 + c.G * 0.587 + c.B * 0.114
+    end
+    -- A background counts as dark when its final color is dark.
+    -- Cards and bars use a white background tinted by a UIGradient,
+    -- so the gradient colors are checked too.
     local function bgIsDark(inst)
         local c = inst.BackgroundColor3
-        return c.R * 0.299 + c.G * 0.587 + c.B * 0.114 <= 0.3
+        local grad = inst:FindFirstChildWhichIsA("UIGradient")
+        if grad then
+            local brightest = 0
+            for _, kp in ipairs(grad.Color.Keypoints) do
+                local v = kp.Value
+                brightest = math.max(brightest, lum(Color3.new(c.R * v.R, c.G * v.G, c.B * v.B)))
+            end
+            return brightest <= 0.3
+        end
+        return lum(c) <= 0.3
     end
     local function strokeFor(a)
         if a <= 0.35 then return 1 end
@@ -2336,7 +2351,20 @@ function Library:CreateWindow(opts)
     end
     Window.SetAlpha = Window.SetTransparency
 
-    Gui.DescendantAdded:Connect(function(d) Window:_alphaRegister(d) end)
+    -- Re-check a frame when its gradient is added or recolored
+    local function refreshParent(grad)
+        local par = grad.Parent
+        local rec = par and Window._bgRec[par]
+        if rec then Window:_applyBg(par, rec) end
+    end
+    Gui.DescendantAdded:Connect(function(d)
+        if d:IsA("UIGradient") then
+            refreshParent(d)
+            d:GetPropertyChangedSignal("Color"):Connect(function() refreshParent(d) end)
+            return
+        end
+        Window:_alphaRegister(d)
+    end)
 
     local Root = Create("Frame", {
         Name = "Root",
@@ -3554,6 +3582,8 @@ function Library:CreateWindow(opts)
         self:_set("ui/accentRGB", false)
         self:_set("ui/accent2RGB", false)
         RunHooks()
+        -- Keep the Settings tab (selector + pickers) in sync
+        if self._syncThemeUI then pcall(self._syncThemeUI) end
     end
 
     local function rgbOf(c)
@@ -3703,6 +3733,189 @@ function Library:CreateWindow(opts)
         })
         Corner(row, 8)
         return row
+    end
+
+    -----------------------------------------------------------------
+    -- Player list (based on Serty's): avatar, display name, @user and
+    -- optional command buttons per player. Updates when players
+    -- join or leave.
+    --[[
+        panel:CreatePlayerList({
+            Height = 160,                              -- list height
+            IncludeSelf = false,
+            Commands = { { "TP", "tp" }, { "Spec", "spec" } },
+            OnCommand = function(plr, key) end,        -- with Commands
+            OnPick = function(plr) end,                -- without Commands
+        })
+    ]]
+    -----------------------------------------------------------------
+    function Container:CreatePlayerList(o)
+        o = o or {}
+        local cmds = o.Commands
+        local CARD_H, GAP = TOUCH and 38 or 34, 4
+        local row = self:_row(o.Height or 160)
+        row.BackgroundTransparency = 0.7
+        local scroll = Create("ScrollingFrame", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = 3,
+            CanvasSize = UDim2.new(),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            ScrollingDirection = Enum.ScrollingDirection.Y,
+            Parent = row,
+        })
+        Window:_bind(scroll, "ScrollBarImageColor3", "Accent")
+        Create("UIListLayout", { Padding = UDim.new(0, GAP), SortOrder = Enum.SortOrder.LayoutOrder, Parent = scroll })
+        Create("UIPadding", {
+            PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4),
+            PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 7),
+            Parent = scroll,
+        })
+        local empty = Create("TextLabel", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            Text = "No other players",
+            TextColor3 = Theme.TextDim,
+            Font = FONT_REG,
+            TextSize = 11,
+            Parent = row,
+        })
+
+        local list = { Row = row, Cards = {} }
+        local order = 0
+        local function refreshEmpty()
+            empty.Visible = next(list.Cards) == nil
+        end
+
+        local function addPlayer(plr)
+            if (plr == LocalPlayer and not o.IncludeSelf) or list.Cards[plr] then return end
+            order += 1
+            local card = Create(cmds and "Frame" or "TextButton", {
+                LayoutOrder = order,
+                Size = UDim2.new(1, 0, 0, CARD_H),
+                BackgroundColor3 = Theme.Inset,
+                BorderSizePixel = 0,
+                Parent = scroll,
+            })
+            if not cmds then
+                card.AutoButtonColor = false
+                card.Text = ""
+            end
+            Corner(card, 8)
+            Window:_grad(Stroke(card, Color3.new(1, 1, 1), 1.2), 45)
+
+            local av = CARD_H - 8
+            local avatar = Create("ImageLabel", {
+                AnchorPoint = Vector2.new(0, 0.5),
+                Position = UDim2.new(0, 5, 0.5, 0),
+                Size = UDim2.fromOffset(av, av),
+                BackgroundColor3 = Theme.Black,
+                BorderSizePixel = 0,
+                Image = "rbxthumb://type=AvatarHeadShot&id=" .. plr.UserId .. "&w=150&h=150",
+                ScaleType = Enum.ScaleType.Crop,
+                Parent = card,
+            })
+            Corner(avatar, UDim.new(1, 0))
+            Window:_grad(Stroke(avatar, Color3.new(1, 1, 1), 1.2), 45)
+
+            local rightW = 6
+            if cmds then
+                local bs = CARD_H - 12
+                rightW = #cmds * (bs + 4) + 8
+                local holder = Create("Frame", {
+                    AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.new(1, -6, 0.5, 0),
+                    Size = UDim2.fromOffset(#cmds * (bs + 4), bs),
+                    BackgroundTransparency = 1,
+                    Parent = card,
+                })
+                Create("UIListLayout", {
+                    FillDirection = Enum.FillDirection.Horizontal,
+                    HorizontalAlignment = Enum.HorizontalAlignment.Right,
+                    VerticalAlignment = Enum.VerticalAlignment.Center,
+                    Padding = UDim.new(0, 4),
+                    Parent = holder,
+                })
+                for _, c in ipairs(cmds) do
+                    local b = Create("TextButton", {
+                        Size = UDim2.fromOffset(bs + 6, bs),
+                        BackgroundColor3 = Theme.Black,
+                        Text = c[1],
+                        TextColor3 = Theme.Text,
+                        Font = FONT_BOLD,
+                        TextSize = 10,
+                        AutoButtonColor = false,
+                        Parent = holder,
+                    })
+                    Corner(b, 6)
+                    Window:_grad(Stroke(b, Color3.new(1, 1, 1), 1), 45)
+                    b.MouseEnter:Connect(function() Tween(b, { BackgroundColor3 = Theme.Hover }, 0.1) end)
+                    b.MouseLeave:Connect(function() Tween(b, { BackgroundColor3 = Theme.Black }, 0.1) end)
+                    b.Activated:Connect(function()
+                        if o.OnCommand then task.spawn(SafeCall, o.OnCommand, plr, c[2]) end
+                    end)
+                end
+                -- Fix the holder width to the real button sizes
+                holder.Size = UDim2.fromOffset(#cmds * (bs + 10), bs)
+                rightW = #cmds * (bs + 10) + 8
+            end
+
+            local textX = 5 + av + 7
+            Create("TextLabel", {
+                Position = UDim2.new(0, textX, 0, 3),
+                Size = UDim2.new(1, -(textX + rightW), 0.5, -1),
+                BackgroundTransparency = 1,
+                Text = plr.DisplayName,
+                TextColor3 = Theme.Text,
+                Font = FONT_BOLD,
+                TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextYAlignment = Enum.TextYAlignment.Bottom,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                Parent = card,
+            })
+            Create("TextLabel", {
+                Position = UDim2.new(0, textX, 0.5, 1),
+                Size = UDim2.new(1, -(textX + rightW), 0.5, -4),
+                BackgroundTransparency = 1,
+                Text = "@" .. plr.Name,
+                TextColor3 = Theme.TextDim,
+                Font = FONT_REG,
+                TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextYAlignment = Enum.TextYAlignment.Top,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                Parent = card,
+            })
+
+            if not cmds then
+                card.MouseEnter:Connect(function() Tween(card, { BackgroundColor3 = Theme.Hover }, 0.1) end)
+                card.MouseLeave:Connect(function() Tween(card, { BackgroundColor3 = Theme.Inset }, 0.1) end)
+                card.Activated:Connect(function()
+                    if o.OnPick then task.spawn(SafeCall, o.OnPick, plr) end
+                end)
+            end
+            list.Cards[plr] = card
+            refreshEmpty()
+        end
+
+        for _, plr in ipairs(Players:GetPlayers()) do addPlayer(plr) end
+        local cAdd = Players.PlayerAdded:Connect(addPlayer)
+        local cRem = Players.PlayerRemoving:Connect(function(plr)
+            local card = list.Cards[plr]
+            if card then
+                card:Destroy()
+                list.Cards[plr] = nil
+                refreshEmpty()
+            end
+        end)
+        table.insert(Window._destroyHooks, function()
+            cAdd:Disconnect()
+            cRem:Disconnect()
+        end)
+        refreshEmpty()
+        return list
     end
 
     -- Small section title inside a container
@@ -4924,7 +5137,18 @@ function Library:CreateWindow(opts)
     function Window:CreateFloat(title, o)
         o = o or {}
         local width = o.Width or 190
-        local defP = o.Position or UDim2.fromOffset(16 + #self.Floats * (width + 12), 80)
+        -- Default spot: columns that fit the screen (never off-screen)
+        local defP = o.Position
+        if not defP then
+            local v = Viewport()
+            local slot = width + 12
+            local cols = math.max(1, math.floor((v.X - 16) / slot))
+            local k = #self.Floats
+            defP = UDim2.fromOffset(
+                math.clamp(16 + (k % cols) * slot, 8, math.max(v.X - width - 8, 8)),
+                math.clamp(80 + math.floor(k / cols) * 40, 8, math.max(v.Y - 80, 8))
+            )
+        end
         local pos = defP
         local saved = self._saved["pos/float/" .. title]
         if type(saved) == "table" and saved[1] and saved[2] then
@@ -4959,20 +5183,24 @@ function Library:CreateWindow(opts)
         local fHeader = Create("Frame", {
             LayoutOrder = 1,
             Size = UDim2.new(1, 0, 0, headerH),
-            BackgroundColor3 = Theme.BgPanel,
+            BackgroundTransparency = 1,
             BorderSizePixel = 0,
+            ClipsDescendants = true,
             Parent = holder,
         })
-        Corner(fHeader, 10)
-        local squareBottom = Create("Frame", {
-            AnchorPoint = Vector2.new(0, 1),
-            Position = UDim2.fromScale(0, 1),
-            Size = UDim2.new(1, 0, 0, 10),
+        -- Header fill: one frame, taller than the header when the body
+        -- is open so its bottom corners get clipped (square bottom).
+        local hFill = Create("Frame", {
+            Size = UDim2.new(1, 0, 0, headerH + 12),
             BackgroundColor3 = Theme.BgPanel,
             BorderSizePixel = 0,
             ZIndex = 0,
             Parent = fHeader,
         })
+        Corner(hFill, 10)
+        local function setHeaderOpen(open)
+            hFill.Size = UDim2.new(1, 0, 0, open and headerH + 12 or headerH)
+        end
         local pip = Create("Frame", {
             AnchorPoint = Vector2.new(0, 0.5),
             Position = UDim2.new(0, 8, 0.5, 0),
@@ -5051,13 +5279,13 @@ function Library:CreateWindow(opts)
         end)
         collapse.Activated:Connect(function()
             body.Visible = not body.Visible
-            squareBottom.Visible = body.Visible
+            setHeaderOpen(body.Visible)
             collapse.Text = body.Visible and "-" or "+"
             Window:_set("min/float/" .. title, not body.Visible)
         end)
         if self._saved["min/float/" .. title] == true then
             body.Visible = false
-            squareBottom.Visible = false
+            setHeaderOpen(false)
             collapse.Text = "+"
         end
 
@@ -5652,6 +5880,11 @@ function Library:CreateWindow(opts)
         picker2:SetColor(Theme.Accent2, true)
         themeSel:Set(self._accentName, true)
         ready = true
+        self._syncThemeUI = function()
+            themeSel:Set(self._accentName, true)
+            picker1:SetColor(Theme.Accent, true)
+            picker2:SetColor(Theme.Accent2, true)
+        end
 
         -- Open key: press the button, then press a key (Esc = reset)
         local win = self
