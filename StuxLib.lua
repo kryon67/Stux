@@ -332,9 +332,9 @@ local function HeaderButton(parent, text, xOff, sizeOverride)
         ZIndex = 5,
         Parent = parent,
     })
-    Corner(b, 6)
+    Corner(b, math.floor(size * 0.36))
     b.MouseEnter:Connect(function()
-        Tween(b, { BackgroundTransparency = 0, TextColor3 = Theme.Text }, 0.12)
+        Tween(b, { BackgroundTransparency = 0.2, TextColor3 = Theme.Text }, 0.12)
     end)
     b.MouseLeave:Connect(function()
         Tween(b, { BackgroundTransparency = 1, TextColor3 = Theme.TextDim }, 0.12)
@@ -2440,6 +2440,29 @@ function Library:CreateWindow(opts)
         end
     end
 
+    -- Main window v3: big radius, layered soft shadow, fine border
+    local MAIN_R = 18
+    local MainShadow = Create("Frame", {
+        Name = "MainShadow",
+        BackgroundTransparency = 1,
+        Size = UDim2.fromOffset(0, 0),
+        Parent = Root,
+    })
+    do
+        for i, def in ipairs({ { 3, 0.8 }, { 8, 0.88 }, { 16, 0.94 } }) do -- { spread, transparency }
+            local l = Create("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, 0.5, 4 + i * 2),
+                Size = UDim2.new(1, def[1] * 2, 1, def[1] * 2),
+                BackgroundColor3 = Color3.new(0, 0, 0),
+                BackgroundTransparency = def[2],
+                BorderSizePixel = 0,
+                Parent = MainShadow,
+            })
+            Corner(l, MAIN_R + def[1])
+        end
+    end
+
     local Main = Create("Frame", {
         Name = "Main",
         Position = startPos,
@@ -2449,15 +2472,31 @@ function Library:CreateWindow(opts)
         ClipsDescendants = true,
         Parent = Root,
     })
-    Corner(Main, 12)
+    Corner(Main, MAIN_R)
+    -- Very soft vertical falloff (flatter than before)
     Create("UIGradient", {
-        Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(176, 186, 192)),
+        Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(214, 220, 224)),
         Rotation = 90,
         Parent = Main,
     })
-    Window:_grad(Stroke(Main, Color3.new(1, 1, 1), 2), 45)
+    -- Thin accent border, softened so it frames instead of shouting
+    local mainStroke = Stroke(Main, Color3.new(1, 1, 1), 1.4)
+    mainStroke.Transparency = 0.3
+    Window:_grad(mainStroke, 45)
     local MainScale = Create("UIScale", { Scale = Window._scale, Parent = Main })
     Window.Main = Main
+
+    -- Shadow follows the window (position, size, scale, visibility)
+    local function syncMainShadow()
+        local rp = Root.AbsolutePosition
+        MainShadow.Position = UDim2.fromOffset(Main.AbsolutePosition.X - rp.X, Main.AbsolutePosition.Y - rp.Y)
+        MainShadow.Size = UDim2.fromOffset(Main.AbsoluteSize.X, Main.AbsoluteSize.Y)
+        MainShadow.Visible = Main.Visible
+    end
+    Main:GetPropertyChangedSignal("AbsolutePosition"):Connect(syncMainShadow)
+    Main:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncMainShadow)
+    Main:GetPropertyChangedSignal("Visible"):Connect(syncMainShadow)
+    task.defer(syncMainShadow)
 
     -----------------------------------------------------------------
     -- Header
@@ -2480,14 +2519,25 @@ function Library:CreateWindow(opts)
         ZIndex = 0,
         Parent = Header,
     })
-    Corner(HeaderFill, 12)
+    Corner(HeaderFill, MAIN_R)
+    -- Thin light edge along the top (depth, same as the floating panels)
+    Create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 1),
+        Size = UDim2.new(1, -MAIN_R * 2, 0, 1),
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BackgroundTransparency = 0.9,
+        BorderSizePixel = 0,
+        ZIndex = 1,
+        Parent = Header,
+    })
 
     -- Light sweep moving across the header
     local scan = Create("Frame", {
         Size = UDim2.new(0.22, 0, 1, 0),
         Position = UDim2.new(-0.3, 0, 0, 0),
         BackgroundColor3 = Color3.new(1, 1, 1),
-        BackgroundTransparency = 0.92,
+        BackgroundTransparency = 0.96,
         BorderSizePixel = 0,
         ZIndex = 0,
         Parent = Header,
@@ -2620,7 +2670,7 @@ function Library:CreateWindow(opts)
     })
 
     -- Header: only a close button (icon), turns red on hover
-    local CloseBtn = HeaderButton(Header, "", -10)
+    local CloseBtn = HeaderButton(Header, "", -14)
     do
         local xImg = Create("ImageLabel", {
             AnchorPoint = Vector2.new(0.5, 0.5),
@@ -2642,13 +2692,21 @@ function Library:CreateWindow(opts)
 
     -- Animated accent line under the header
     local accLine = Create("Frame", {
-        Position = UDim2.fromOffset(0, HEADER_H),
-        Size = UDim2.new(1, 0, 0, 2),
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, HEADER_H),
+        Size = UDim2.new(1, -28, 0, 1),
         BackgroundColor3 = Color3.new(1, 1, 1),
         BorderSizePixel = 0,
         Parent = Main,
     })
+    Corner(accLine, 1)
     local lineGrad = Window:_grad(accLine, 0)
+    lineGrad.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 1),
+        NumberSequenceKeypoint.new(0.2, 0.25),
+        NumberSequenceKeypoint.new(0.8, 0.25),
+        NumberSequenceKeypoint.new(1, 1),
+    })
     table.insert(Window._anims, { kind = "slide", g = lineGrad, spd = 1.5 })
 
     -----------------------------------------------------------------
@@ -2663,18 +2721,20 @@ function Library:CreateWindow(opts)
     })
 
     local Sidebar = Create("Frame", {
-        Position = UDim2.fromOffset(8, 8),
-        Size = UDim2.new(0, SIDEBAR_W, 1, -16),
+        Position = UDim2.fromOffset(10, 10),
+        Size = UDim2.new(0, SIDEBAR_W, 1, -20),
         BackgroundColor3 = Theme.BgPanel,
         BorderSizePixel = 0,
         Parent = Body,
     })
-    Corner(Sidebar, 10)
-    Stroke(Sidebar, Theme.Stroke)
+    Corner(Sidebar, 14)
+    local sideStroke = Stroke(Sidebar, Theme.Stroke)
+    sideStroke.Transparency = 0.35
+    Window:_bind(sideStroke, "Color", "Stroke")
 
 
     local TabList = Create("ScrollingFrame", {
-        Size = UDim2.new(1, 0, 1, -50),
+        Size = UDim2.new(1, 0, 1, -56),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ScrollBarThickness = 0,
@@ -2682,10 +2742,10 @@ function Library:CreateWindow(opts)
         AutomaticCanvasSize = Enum.AutomaticSize.Y,
         Parent = Sidebar,
     })
-    Create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = TabList })
+    Create("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = TabList })
     Create("UIPadding", {
-        PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
-        PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6),
+        PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
+        PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7),
         Parent = TabList,
     })
 
@@ -2693,18 +2753,21 @@ function Library:CreateWindow(opts)
     do
         local card = Create("Frame", {
             AnchorPoint = Vector2.new(0, 1),
-            Position = UDim2.new(0, 6, 1, -6),
-            Size = UDim2.new(1, -12, 0, 38),
+            Position = UDim2.new(0, 7, 1, -7),
+            Size = UDim2.new(1, -14, 0, 42),
             BackgroundColor3 = Theme.Inset,
-            BackgroundTransparency = 0.3,
+            BackgroundTransparency = 0.25,
             BorderSizePixel = 0,
             Parent = Sidebar,
         })
-        Corner(card, 8)
+        Corner(card, 11)
+        local cardStroke = Stroke(card, Theme.Stroke)
+        cardStroke.Transparency = 0.5
+        Window:_bind(cardStroke, "Color", "Stroke")
         local avatar = Create("ImageLabel", {
             AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, 5, 0.5, 0),
-            Size = UDim2.fromOffset(28, 28),
+            Position = UDim2.new(0, 6, 0.5, 0),
+            Size = UDim2.fromOffset(30, 30),
             BackgroundColor3 = Theme.Black,
             Image = "rbxthumb://type=AvatarHeadShot&id=" .. LocalPlayer.UserId .. "&w=150&h=150",
             ScaleType = Enum.ScaleType.Crop,
@@ -2713,8 +2776,8 @@ function Library:CreateWindow(opts)
         Corner(avatar, UDim.new(1, 0))
         Window:_grad(Stroke(avatar, Color3.new(1, 1, 1), 1.5), 45)
         Create("TextLabel", {
-            Position = UDim2.fromOffset(39, 4),
-            Size = UDim2.new(1, -44, 0, 15),
+            Position = UDim2.fromOffset(42, 6),
+            Size = UDim2.new(1, -48, 0, 15),
             BackgroundTransparency = 1,
             Text = LocalPlayer.DisplayName,
             Font = FONT_BOLD,
@@ -2725,8 +2788,8 @@ function Library:CreateWindow(opts)
             Parent = card,
         })
         Create("TextLabel", {
-            Position = UDim2.fromOffset(39, 19),
-            Size = UDim2.new(1, -44, 0, 13),
+            Position = UDim2.fromOffset(42, 21),
+            Size = UDim2.new(1, -48, 0, 13),
             BackgroundTransparency = 1,
             Text = "@" .. LocalPlayer.Name,
             Font = FONT_REG,
@@ -2739,8 +2802,8 @@ function Library:CreateWindow(opts)
     end
 
     local Pages = Create("Frame", {
-        Position = UDim2.fromOffset(SIDEBAR_W + 16, 0),
-        Size = UDim2.new(1, -(SIDEBAR_W + 16), 1, 0),
+        Position = UDim2.fromOffset(SIDEBAR_W + 20, 0),
+        Size = UDim2.new(1, -(SIDEBAR_W + 22), 1, 0),
         BackgroundTransparency = 1,
         ClipsDescendants = true,
         Parent = Body,
@@ -3685,14 +3748,14 @@ function Library:CreateWindow(opts)
     local function Hover(row, btn)
         local bar = Create("Frame", {
             AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, 2, 0.5, 0),
-            Size = UDim2.new(0, 2, 0, 0),
+            Position = UDim2.new(0, 3, 0.5, 0),
+            Size = UDim2.new(0, 3, 0, 0),
             BackgroundColor3 = Theme.Accent,
             BorderSizePixel = 0,
             ZIndex = 4,
             Parent = row,
         })
-        Corner(bar, 2)
+        Corner(bar, UDim.new(1, 0))
         Window:_bind(bar, "BackgroundColor3", "Accent")
         row.ClipsDescendants = true
         btn.InputBegan:Connect(function(input)
@@ -3700,17 +3763,17 @@ function Library:CreateWindow(opts)
         end)
         btn.MouseEnter:Connect(function()
             Tween(row, { BackgroundTransparency = 0.2 }, 0.12)
-            Tween(bar, { Size = UDim2.new(0, 2, 0.6, 0) }, 0.22)
+            Tween(bar, { Size = UDim2.new(0, 3, 0.5, 0) }, 0.22)
         end)
         btn.MouseLeave:Connect(function()
             Tween(row, { BackgroundTransparency = 0.55 }, 0.12)
-            Tween(bar, { Size = UDim2.new(0, 2, 0, 0) }, 0.18)
+            Tween(bar, { Size = UDim2.new(0, 3, 0, 0) }, 0.18)
         end)
     end
 
     local function RowLabel(row, text, rightPad, fullHeight)
         return Create("TextLabel", {
-            Position = UDim2.fromOffset(10, 0),
+            Position = UDim2.fromOffset(12, 0),
             Size = fullHeight == false and UDim2.new(1, -(rightPad or 78), 0, Theme.RowH)
                 or UDim2.new(1, -(rightPad or 78), 1, 0),
             BackgroundTransparency = 1,
@@ -3777,7 +3840,7 @@ function Library:CreateWindow(opts)
             BorderSizePixel = 0,
             Parent = self.Body,
         })
-        Corner(row, 8)
+        Corner(row, 10)
         return row
     end
 
@@ -3894,7 +3957,7 @@ function Library:CreateWindow(opts)
                         AutoButtonColor = false,
                         Parent = holder,
                     })
-                    Corner(b, 6)
+                    Corner(b, 8)
                     Window:_grad(Stroke(b, Color3.new(1, 1, 1), 1), 45)
                     b.MouseEnter:Connect(function() Tween(b, { BackgroundColor3 = Theme.Hover }, 0.1) end)
                     b.MouseLeave:Connect(function() Tween(b, { BackgroundColor3 = Theme.Black }, 0.1) end)
@@ -4012,27 +4075,27 @@ function Library:CreateWindow(opts)
         local value = Window:_get(id, o.Default or false) and true or false
 
         local row = self:_row()
-        local nameLbl = RowLabel(row, name, 58)
+        local nameLbl = RowLabel(row, name, 64)
         local pill = Create("Frame", {
             AnchorPoint = Vector2.new(1, 0.5),
-            Position = UDim2.new(1, -8, 0.5, 0),
-            Size = UDim2.fromOffset(38, 20),
+            Position = UDim2.new(1, -10, 0.5, 0),
+            Size = UDim2.fromOffset(40, 22),
             BackgroundColor3 = Theme.Off,
             BorderSizePixel = 0,
             ZIndex = 2,
             Parent = row,
         })
-        Corner(pill, 10)
+        Corner(pill, UDim.new(1, 0))
         local knob = Create("Frame", {
             AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, 2, 0.5, 0),
+            Position = UDim2.new(0, 3, 0.5, 0),
             Size = UDim2.fromOffset(16, 16),
             BackgroundColor3 = Theme.Text,
             BorderSizePixel = 0,
             ZIndex = 3,
             Parent = pill,
         })
-        Corner(knob, 8)
+        Corner(knob, UDim.new(1, 0))
         local hit = Create("TextButton", {
             Size = UDim2.fromScale(1, 1),
             BackgroundTransparency = 1,
@@ -4049,7 +4112,7 @@ function Library:CreateWindow(opts)
 
         local function render(animate)
             local c = value and Color3.new(1, 1, 1) or Theme.Off
-            local p = value and UDim2.new(0, 20, 0.5, 0) or UDim2.new(0, 2, 0.5, 0)
+            local p = value and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
             if value then pillGrad.Enabled = true end
             if animate then
                 Tween(pill, { BackgroundColor3 = c }, 0.2)
@@ -4078,10 +4141,10 @@ function Library:CreateWindow(opts)
         hit.Activated:Connect(function() obj:Set(not value) end)
 
         -- Keybind tag ("[F]") next to the pill
-        local pad = 58
+        local pad = 64
         local tag = Create("TextLabel", {
             AnchorPoint = Vector2.new(1, 0.5),
-            Position = UDim2.new(1, -52, 0.5, 0),
+            Position = UDim2.new(1, -58, 0.5, 0),
             Size = UDim2.fromOffset(46, 16),
             BackgroundTransparency = 1,
             Text = "",
@@ -4148,7 +4211,7 @@ function Library:CreateWindow(opts)
                 ClipsDescendants = true,
                 Parent = wrap,
             })
-            Corner(chip, 8)
+            Corner(chip, 10)
             local stroke = Stroke(chip, Theme.Stroke, 1)
             local dot = Create("Frame", {
                 AnchorPoint = Vector2.new(0, 0.5),
@@ -4381,7 +4444,7 @@ function Library:CreateWindow(opts)
             ZIndex = 1,
             Parent = row,
         })
-        Corner(glow, 8)
+        Corner(glow, 10)
         Window:_grad(glow, 0)
         Window:_grad(Stroke(row, Color3.new(1, 1, 1), 1.2), 45)
 
@@ -4522,7 +4585,7 @@ function Library:CreateWindow(opts)
                 ZIndex = 2,
                 Parent = row,
             })
-            Corner(b, 6)
+            Corner(b, 8)
             Window:_bind(b, "TextColor3", "Accent")
             b.MouseEnter:Connect(function() Tween(b, { BackgroundColor3 = Theme.Hover }, 0.12) end)
             b.MouseLeave:Connect(function() Tween(b, { BackgroundColor3 = Theme.Inset }, 0.12) end)
@@ -4584,19 +4647,19 @@ function Library:CreateWindow(opts)
             ZIndex = 3,
             Parent = row,
         })
-        Corner(box, 6)
+        Corner(box, 8)
         Window:_bind(box, "TextColor3", "Accent")
         local boxStroke = Stroke(box, Theme.Stroke)
 
         local track = Create("Frame", {
-            Position = UDim2.new(0, 10, 0, Theme.RowH + 4),
-            Size = UDim2.new(1, -20, 0, 5),
+            Position = UDim2.new(0, 12, 0, Theme.RowH + 4),
+            Size = UDim2.new(1, -24, 0, 6),
             BackgroundColor3 = Theme.Off,
             BorderSizePixel = 0,
             ZIndex = 2,
             Parent = row,
         })
-        Corner(track, 3)
+        Corner(track, UDim.new(1, 0))
         local fill = Create("Frame", {
             Size = UDim2.fromScale(0, 1),
             BackgroundColor3 = Color3.new(1, 1, 1),
@@ -4604,12 +4667,12 @@ function Library:CreateWindow(opts)
             ZIndex = 2,
             Parent = track,
         })
-        Corner(fill, 3)
+        Corner(fill, UDim.new(1, 0))
         Window:_grad(fill, 0, false)
         local thumb = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.new(1, 0, 0.5, 0),
-            Size = UDim2.fromOffset(11, 11),
+            Size = UDim2.fromOffset(13, 13),
             BackgroundColor3 = Theme.Text,
             BorderSizePixel = 0,
             ZIndex = 3,
@@ -4701,7 +4764,7 @@ function Library:CreateWindow(opts)
             ZIndex = 2,
             Parent = row,
         })
-        Corner(btn, 6)
+        Corner(btn, 8)
         Window:_bind(btn, "TextColor3", "Accent")
         local st = Stroke(btn, Theme.Stroke)
         btn.MouseEnter:Connect(function()
@@ -4767,7 +4830,7 @@ function Library:CreateWindow(opts)
             ZIndex = 2,
             Parent = row,
         })
-        Corner(box, 6)
+        Corner(box, 8)
         local st = Stroke(box, Theme.Stroke)
         box.Focused:Connect(function() Tween(st, { Color = Theme.Accent }, 0.15) end)
         box.FocusLost:Connect(function(enter)
@@ -4809,7 +4872,7 @@ function Library:CreateWindow(opts)
             ZIndex = 2,
             Parent = row,
         })
-        Corner(swatch, 6)
+        Corner(swatch, 8)
         Stroke(swatch, Color3.new(1, 1, 1), 1)
         local hit = Create("TextButton", {
             Size = UDim2.fromScale(1, 1),
@@ -4830,7 +4893,7 @@ function Library:CreateWindow(opts)
             BorderSizePixel = 0,
             Parent = body,
         })
-        Corner(svBox, 6)
+        Corner(svBox, 8)
         local white = Create("Frame", {
             Size = UDim2.fromScale(1, 1),
             BackgroundColor3 = Color3.new(1, 1, 1),
@@ -4838,7 +4901,7 @@ function Library:CreateWindow(opts)
             ZIndex = 2,
             Parent = svBox,
         })
-        Corner(white, 6)
+        Corner(white, 8)
         Create("UIGradient", { Transparency = NumberSequence.new(0, 1), Parent = white })
         local black = Create("Frame", {
             Size = UDim2.fromScale(1, 1),
@@ -4847,7 +4910,7 @@ function Library:CreateWindow(opts)
             ZIndex = 3,
             Parent = svBox,
         })
-        Corner(black, 6)
+        Corner(black, 8)
         Create("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(1, 0), Parent = black })
         local svCur = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
@@ -4873,7 +4936,7 @@ function Library:CreateWindow(opts)
             BorderSizePixel = 0,
             Parent = body,
         })
-        Corner(hueBar, 6)
+        Corner(hueBar, 8)
         local stops = {}
         for i = 0, 6 do
             stops[#stops + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i == 6 and 0.9999 or i / 6, 1, 1))
@@ -4991,7 +5054,7 @@ function Library:CreateWindow(opts)
         local tabIcon = GetIcon(icon)
         local btn = Create("TextButton", {
             LayoutOrder = #self.Tabs + 1,
-            Size = UDim2.new(1, 0, 0, TOUCH and 34 or 32),
+            Size = UDim2.new(1, 0, 0, TOUCH and 36 or 34),
             BackgroundColor3 = Theme.Inset,
             BackgroundTransparency = 1,
             Text = (tabIcon and "            " or "      ") .. name,
@@ -5003,20 +5066,20 @@ function Library:CreateWindow(opts)
             AutoButtonColor = false,
             Parent = TabList,
         })
-        Corner(btn, 8)
+        Corner(btn, 10)
         local btnStroke = Stroke(btn, Color3.new(1, 1, 1), 1)
         btnStroke.Transparency = 1
         Window:_grad(btnStroke, 45)
 
         local indicator = Create("Frame", {
             AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, 6, 0.5, 0),
+            Position = UDim2.new(0, 5, 0.5, 0),
             Size = UDim2.new(0, 3, 0, 0),
             BackgroundColor3 = Color3.new(1, 1, 1),
             BorderSizePixel = 0,
             Parent = btn,
         })
-        Corner(indicator, 2)
+        Corner(indicator, UDim.new(1, 0))
         Window:_grad(indicator, 90)
 
         -- Tab icon (follows the text color, accent when selected)
@@ -5038,7 +5101,8 @@ function Library:CreateWindow(opts)
             Size = UDim2.fromScale(1, 1),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
-            ScrollBarThickness = 3,
+            ScrollBarThickness = 2,
+            ScrollBarImageTransparency = 0.3,
             CanvasSize = UDim2.new(),
             AutomaticCanvasSize = Enum.AutomaticSize.Y,
             ScrollingDirection = Enum.ScrollingDirection.Y,
@@ -5062,10 +5126,10 @@ function Library:CreateWindow(opts)
             end)
             table.insert(Window._hooks, paintIcon)
         end
-        Create("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder, Parent = page })
+        Create("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder, Parent = page })
         Create("UIPadding", {
-            PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 14),
-            PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 10),
+            PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 16),
+            PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 12),
             Parent = page,
         })
 
@@ -5097,8 +5161,8 @@ function Library:CreateWindow(opts)
                     end)
                 end
             end
-            Tween(btn, { TextColor3 = Theme.Text, BackgroundTransparency = 0.3 }, 0.2)
-            Tween(btnStroke, { Transparency = 0.2 }, 0.2)
+            Tween(btn, { TextColor3 = Theme.Text, BackgroundTransparency = 0.15 }, 0.2)
+            Tween(btnStroke, { Transparency = 0.55 }, 0.2)
             Tween(indicator, { Size = UDim2.new(0, 3, 0, 16) }, 0.25, Enum.EasingStyle.Back)
         end
 
@@ -5113,48 +5177,66 @@ function Library:CreateWindow(opts)
                 BorderSizePixel = 0,
                 Parent = page,
             })
-            Corner(card, 10)
+            Corner(card, 14)
             local cs = Stroke(card, Theme.Stroke)
-            cs.Transparency = 0.3
+            cs.Transparency = 0.4
+            Window:_bind(cs, "Color", "Stroke")
             local cardGrad = Create("UIGradient", {
-                Color = ColorSequence.new(Theme.Inset:Lerp(Theme.Accent, 0.09), Theme.BgPanel),
+                Color = ColorSequence.new(Theme.Inset:Lerp(Theme.Accent, 0.06), Theme.BgPanel),
                 Rotation = 90,
                 Parent = card,
             })
             table.insert(Window._hooks, function()
-                cardGrad.Color = ColorSequence.new(Theme.Inset:Lerp(Theme.Accent, 0.09), Theme.BgPanel)
+                cardGrad.Color = ColorSequence.new(Theme.Inset:Lerp(Theme.Accent, 0.06), Theme.BgPanel)
             end)
-            Create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = card })
+            Create("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = card })
             Create("UIPadding", {
-                PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
-                PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+                PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12),
+                PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
                 Parent = card,
             })
             local head = Create("Frame", {
                 LayoutOrder = 0,
-                Size = UDim2.new(1, 0, 0, 20),
+                Size = UDim2.new(1, 0, 0, 24),
                 BackgroundTransparency = 1,
                 Parent = card,
             })
+            -- Soft divider under the group title (fades out to the right)
+            local divider = Create("Frame", {
+                AnchorPoint = Vector2.new(0, 1),
+                Position = UDim2.new(0, 0, 1, 0),
+                Size = UDim2.new(1, 0, 0, 1),
+                BackgroundColor3 = Theme.Stroke,
+                BorderSizePixel = 0,
+                Parent = head,
+            })
+            Window:_bind(divider, "BackgroundColor3", "Stroke")
+            Create("UIGradient", {
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 0.1),
+                    NumberSequenceKeypoint.new(1, 1),
+                }),
+                Parent = divider,
+            })
             local pip = Create("Frame", {
                 AnchorPoint = Vector2.new(0, 0.5),
-                Position = UDim2.new(0, 0, 0.5, 0),
-                Size = UDim2.fromOffset(3, 10),
+                Position = UDim2.new(0, 0, 0.5, -2),
+                Size = UDim2.fromOffset(4, 12),
                 BackgroundColor3 = Color3.new(1, 1, 1),
                 BorderSizePixel = 0,
                 Parent = head,
             })
-            Corner(pip, 2)
+            Corner(pip, UDim.new(1, 0))
             Window:_grad(pip, 90)
             table.insert(Window._anims, { kind = "pulse", inst = pip, lo = 0, hi = 0.55, spd = 3, ph = math.random() * 6 })
             local gTitle = Create("TextLabel", {
-                Position = UDim2.fromOffset(9, 0),
-                Size = UDim2.new(1, -9, 1, 0),
+                Position = UDim2.fromOffset(11, 0),
+                Size = UDim2.new(1, -11, 1, -4),
                 BackgroundTransparency = 1,
                 Text = string.upper(title),
                 TextColor3 = Color3.new(1, 1, 1),
                 Font = FONT_BOLD,
-                TextSize = 10,
+                TextSize = 11,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 Parent = head,
             })
