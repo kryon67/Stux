@@ -5178,13 +5178,56 @@ function Library:CreateWindow(opts)
     end
 
     -----------------------------------------------------------------
-    -- Floating panels v2: icon header, accent line, smooth collapse,
-    -- lock (no drag), snap to screen edges, saved position/state
+    -- Floating panels v3
+    -- Card with a soft layered shadow, neutral hairline border and a
+    -- per-panel tone (icon chip + faint header wash) for identity.
+    -- Smooth collapse, lock, edge snap, bring-to-front, saved state.
     -----------------------------------------------------------------
+
+    -- Each panel gets its own tone between Accent and Accent2 (stable per name)
+    local function PanelToneT(name)
+        local h = 0
+        for i = 1, #name do h = (h * 31 + string.byte(name, i)) % 1009 end
+        return (h % 6) / 5
+    end
+
+    -- Soft shadow made of a few rounded layers (no image assets needed)
+    local SHADOW_LAYERS = { { 2, 0.82 }, { 6, 0.9 }, { 12, 0.95 } } -- { spread px, transparency }
+    local function MakeShadow(parent, radius)
+        local box = Create("Frame", {
+            Name = "Shadow",
+            BackgroundTransparency = 1,
+            Size = UDim2.fromOffset(0, 0),
+            Parent = parent,
+        })
+        local layers = {}
+        for i, def in ipairs(SHADOW_LAYERS) do
+            local l = Create("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, 0.5, 3 + i),
+                Size = UDim2.new(1, def[1] * 2, 1, def[1] * 2),
+                BackgroundColor3 = Color3.new(0, 0, 0),
+                BackgroundTransparency = def[2],
+                BorderSizePixel = 0,
+                Parent = box,
+            })
+            Corner(l, radius + def[1])
+            layers[i] = { frame = l, base = def[2] }
+        end
+        -- k = 1 normal, < 1 lighter, > 1 deeper (used while dragging)
+        local function setDepth(k, t)
+            for _, l in ipairs(layers) do
+                local tr = 1 - (1 - l.base) * k
+                if t then Tween(l.frame, { BackgroundTransparency = tr }, t) else l.frame.BackgroundTransparency = tr end
+            end
+        end
+        return box, setDepth
+    end
+
     function Window:CreateFloat(title, o)
         o = o or {}
         local width = o.Width or 190
-        local SNAP, MARGIN = 14, 6
+        local SNAP, MARGIN, RADIUS = 14, 6, 14
         -- Default spot: columns that fit the screen (never off-screen)
         local defP = o.Position
         if not defP then
@@ -5207,29 +5250,57 @@ function Library:CreateWindow(opts)
         local locked = self._saved["lock/float/" .. title] == true
         local collapsed = self._saved["min/float/" .. title] == true
 
-        -- Card: dark body with a soft top-to-bottom tint and an animated accent border
+        -- Panel tone (o.Accent = Color3 to force one)
+        local toneT = PanelToneT(title)
+        local function tone()
+            return typeof(o.Accent) == "Color3" and o.Accent or Theme.Accent:Lerp(Theme.Accent2, toneT)
+        end
+        local CARD_BG = function() return Theme.BgPanel:Lerp(Theme.Black, 0.3) end
+
+        -- Stacking: every panel gets its own layer; pressing one brings it to the front
+        self._floatZ = (self._floatZ or 2) + 2
+        local shadow, setShadow = MakeShadow(FloatRoot, RADIUS)
+        shadow.ZIndex = self._floatZ - 1
+
         local frame = Create("Frame", {
             Name = title,
             Position = pos,
             Size = UDim2.fromOffset(width, 0),
             AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundColor3 = CARD_BG(),
             BorderSizePixel = 0,
             Visible = visible,
+            ZIndex = self._floatZ,
             Parent = FloatRoot,
         })
-        Corner(frame, 12)
-        local bodyGrad = Create("UIGradient", {
-            Color = ColorSequence.new(Theme.BgPanel, Theme.Black),
-            Rotation = 90,
+        Corner(frame, RADIUS)
+        local border = Stroke(frame, Theme.Stroke, 1)
+        border.Transparency = 0.15
+        local fscale = Create("UIScale", { Scale = self:_panelScaleFor(title), Parent = frame })
+
+        -- Faint tone wash behind the header + a thin light edge on top (depth)
+        local wash = Create("Frame", {
+            Size = UDim2.new(1, 0, 0, 46),
+            BackgroundColor3 = tone(),
+            BackgroundTransparency = 0.9,
+            BorderSizePixel = 0,
             Parent = frame,
         })
-        table.insert(self._hooks, function()
-            bodyGrad.Color = ColorSequence.new(Theme.BgPanel, Theme.Black)
-        end)
-        local border = Stroke(frame, Color3.new(1, 1, 1), 1.5)
-        self:_grad(border, 45)
-        local fscale = Create("UIScale", { Scale = self:_panelScaleFor(title), Parent = frame })
+        Corner(wash, RADIUS)
+        Create("UIGradient", {
+            Rotation = 90,
+            Transparency = NumberSequence.new(0, 1),
+            Parent = wash,
+        })
+        local sheen = Create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.new(0.5, 0, 0, 1),
+            Size = UDim2.new(1, -RADIUS * 2, 0, 1),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundTransparency = 0.9,
+            BorderSizePixel = 0,
+            Parent = frame,
+        })
 
         local holder = Create("Frame", {
             Size = UDim2.new(1, 0, 0, 0),
@@ -5240,7 +5311,8 @@ function Library:CreateWindow(opts)
         Create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = holder })
 
         -- Header
-        local headerH = TOUCH and 34 or 30
+        local subtitle = o.Subtitle
+        local headerH = (TOUCH and 38 or 34) + (subtitle and 6 or 0)
         local fHeader = Create("Frame", {
             LayoutOrder = 1,
             Size = UDim2.new(1, 0, 0, headerH),
@@ -5249,33 +5321,50 @@ function Library:CreateWindow(opts)
             Parent = holder,
         })
 
-        -- Icon (o.Icon = Lucide name / asset id) or a small accent badge
+        -- Icon chip: tinted square with the panel icon (or its first letter)
+        -- Narrow panels get a small tone dot instead of the chip so the title fits
+        local compact = width < 160
+        local CHIP = compact and 8 or (TOUCH and 24 or 22)
+        local chip = Create("Frame", {
+            AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, 8, 0.5, 0),
+            Size = UDim2.fromOffset(CHIP, CHIP),
+            BackgroundColor3 = tone(),
+            BackgroundTransparency = 0.82,
+            BorderSizePixel = 0,
+            Parent = fHeader,
+        })
+        Corner(chip, compact and 4 or 7)
+        local chipStroke = Stroke(chip, tone(), 1)
+        chipStroke.Transparency = 0.55
+        if compact then
+            chip.BackgroundTransparency = 0
+            chipStroke.Transparency = 1
+        end
+        local chipIcon
         local iconId = GetIcon(o.Icon)
-        local leftX = 10
-        if iconId then
-            local ic = Create("ImageLabel", {
-                AnchorPoint = Vector2.new(0, 0.5),
-                Position = UDim2.new(0, 9, 0.5, 0),
-                Size = UDim2.fromOffset(14, 14),
+        if compact then
+            chipIcon = chip
+        elseif iconId then
+            chipIcon = Create("ImageLabel", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(13, 13),
                 BackgroundTransparency = 1,
                 Image = iconId,
-                ImageColor3 = Color3.new(1, 1, 1),
-                Parent = fHeader,
+                ImageColor3 = tone(),
+                Parent = chip,
             })
-            self:_grad(ic, 45)
-            leftX = 29
         else
-            local badge = Create("Frame", {
-                AnchorPoint = Vector2.new(0, 0.5),
-                Position = UDim2.new(0, 10, 0.5, 0),
-                Size = UDim2.fromOffset(6, 6),
-                BackgroundColor3 = Color3.new(1, 1, 1),
-                BorderSizePixel = 0,
-                Parent = fHeader,
+            chipIcon = Create("TextLabel", {
+                Size = UDim2.fromScale(1, 1),
+                BackgroundTransparency = 1,
+                Text = string.upper(string.sub(title, 1, 1)),
+                TextColor3 = tone(),
+                Font = FONT_BOLD,
+                TextSize = 12,
+                Parent = chip,
             })
-            Corner(badge, 3)
-            self:_grad(badge, 45)
-            leftX = 22
         end
 
         -- Header buttons (right side): close, collapse, and lock when there is room
@@ -5289,7 +5378,7 @@ function Library:CreateWindow(opts)
                 Size = UDim2.fromOffset(12, 12),
                 BackgroundTransparency = 1,
                 Image = GetIcon(icon) or "",
-                ImageColor3 = Theme.TextDim,
+                ImageColor3 = idle(),
                 ZIndex = 6,
                 Parent = b,
             })
@@ -5297,47 +5386,109 @@ function Library:CreateWindow(opts)
             b.MouseLeave:Connect(function() Tween(img, { ImageColor3 = idle() }, 0.12) end)
             return b, img
         end
-        local closeF, closeImg = iconButton("x", -5)
+        local closeF, closeImg = iconButton("x", -6)
         closeF.MouseEnter:Connect(function() Tween(closeImg, { ImageColor3 = Theme.Red }, 0.12) end)
-        local collapse, chevron = iconButton("chevron-down", -5 - bs)
+        local collapse, chevron = iconButton("chevron-down", -6 - bs)
         local lockB, lockImg
         local showLock = o.Lock ~= false and width >= 170
         if showLock then
-            lockB, lockImg = iconButton(locked and "lock" or "lock-open", -5 - bs * 2, function()
-                return locked and Theme.Accent or Theme.TextDim
+            lockB, lockImg = iconButton(locked and "lock" or "lock-open", -6 - bs * 2, function()
+                return locked and tone() or Theme.TextDim
             end)
         end
-        local buttonsW = bs * (showLock and 3 or 2) + 8
+        local buttonsW = bs * (showLock and 3 or 2) + 10
+        local textX = 8 + CHIP + (compact and 6 or 8)
 
-        local fTitle = Create("TextLabel", {
-            Position = UDim2.fromOffset(leftX, 0),
-            Size = UDim2.new(1, -(leftX + buttonsW), 1, 0),
+        -- Title (+ optional subtitle) and a small badge pill
+        local textBox = Create("Frame", {
+            Position = UDim2.fromOffset(textX, 0),
+            Size = UDim2.new(1, -(textX + buttonsW), 1, 0),
             BackgroundTransparency = 1,
-            Text = title,
-            TextColor3 = Color3.new(1, 1, 1),
-            Font = FONT_BOLD,
-            TextSize = TOUCH and 12 or 11,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
             Parent = fHeader,
         })
-        self:_grad(fTitle, 0)
+        Create("UIListLayout", {
+            FillDirection = Enum.FillDirection.Vertical,
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 1),
+            Parent = textBox,
+        })
+        local titleRow = Create("Frame", {
+            LayoutOrder = 1,
+            Size = UDim2.new(1, 0, 0, 15),
+            BackgroundTransparency = 1,
+            Parent = textBox,
+        })
+        Create("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal,
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 6),
+            Parent = titleRow,
+        })
+        local fTitle = Create("TextLabel", {
+            LayoutOrder = 1,
+            Size = UDim2.new(0, 0, 1, 0),
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundTransparency = 1,
+            Text = title,
+            TextColor3 = Theme.Text,
+            Font = FONT_BOLD,
+            TextSize = TOUCH and 13 or 12,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            Parent = titleRow,
+        })
+        -- Keep the title from pushing the badge out of the header
+        local function fitTitle()
+            local k = frame.AbsoluteSize.X > 0 and frame.AbsoluteSize.X / width or 1
+            fTitle.AutomaticSize = Enum.AutomaticSize.None
+            fTitle.Size = UDim2.new(0, math.max(textBox.AbsoluteSize.X / k, 10), 1, 0)
+        end
+        local badge = Create("TextLabel", {
+            LayoutOrder = 2,
+            Size = UDim2.fromOffset(0, 14),
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundColor3 = tone(),
+            BackgroundTransparency = 0.8,
+            Text = "",
+            TextColor3 = tone(),
+            Font = FONT_BOLD,
+            TextSize = 9,
+            Visible = false,
+            Parent = titleRow,
+        })
+        Corner(badge, 7)
+        Create("UIPadding", { PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5), Parent = badge })
+        local subLbl
+        if subtitle then
+            subLbl = Create("TextLabel", {
+                LayoutOrder = 2,
+                Size = UDim2.new(1, 0, 0, 12),
+                BackgroundTransparency = 1,
+                Text = tostring(subtitle),
+                TextColor3 = Theme.TextDim,
+                Font = FONT_REG,
+                TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                Parent = textBox,
+            })
+        end
+        fitTitle()
+        textBox:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+            if not badge.Visible then fitTitle() end
+        end)
 
-        -- Accent line under the header (fades at both ends)
+        -- Divider between header and body (hidden when collapsed)
         local line = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 1),
             Position = UDim2.new(0.5, 0, 1, 0),
-            Size = UDim2.new(1, -16, 0, 1),
-            BackgroundColor3 = Color3.new(1, 1, 1),
+            Size = UDim2.new(1, -20, 0, 1),
+            BackgroundColor3 = Theme.Stroke,
+            BackgroundTransparency = collapsed and 1 or 0.35,
             BorderSizePixel = 0,
             Parent = fHeader,
-        })
-        local lineGrad = self:_grad(line, 0, false)
-        lineGrad.Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 1),
-            NumberSequenceKeypoint.new(0.2, 0.35),
-            NumberSequenceKeypoint.new(0.8, 0.35),
-            NumberSequenceKeypoint.new(1, 1),
         })
 
         -- Body inside a clip frame so collapse can animate its height
@@ -5355,12 +5506,46 @@ function Library:CreateWindow(opts)
             BackgroundTransparency = 1,
             Parent = clip,
         })
-        Create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = body })
+        Create("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = body })
         Create("UIPadding", {
-            PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 8),
-            PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7),
+            PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 10),
+            PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
             Parent = body,
         })
+
+        -- Recolor everything tied to the theme / panel tone
+        local function paint()
+            local t = tone()
+            frame.BackgroundColor3 = CARD_BG()
+            wash.BackgroundColor3 = t
+            chip.BackgroundColor3 = t
+            chipStroke.Color = t
+            badge.BackgroundColor3 = t
+            badge.TextColor3 = t
+            if chipIcon:IsA("ImageLabel") then
+                chipIcon.ImageColor3 = t
+            elseif chipIcon:IsA("TextLabel") then
+                chipIcon.TextColor3 = t
+            end
+            if lockImg then lockImg.ImageColor3 = locked and t or Theme.TextDim end
+            line.BackgroundColor3 = Theme.Stroke
+            fTitle.TextColor3 = Theme.Text
+            if subLbl then subLbl.TextColor3 = Theme.TextDim end
+            border.Color = Theme.Stroke
+        end
+        table.insert(self._hooks, paint)
+
+        -- Shadow follows the card (position, size, visibility)
+        local function syncShadow()
+            local rp = FloatRoot.AbsolutePosition
+            shadow.Position = UDim2.fromOffset(frame.AbsolutePosition.X - rp.X, frame.AbsolutePosition.Y - rp.Y)
+            shadow.Size = UDim2.fromOffset(frame.AbsoluteSize.X, frame.AbsoluteSize.Y)
+            shadow.Visible = frame.Visible
+        end
+        frame:GetPropertyChangedSignal("AbsolutePosition"):Connect(syncShadow)
+        frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(syncShadow)
+        frame:GetPropertyChangedSignal("Visible"):Connect(syncShadow)
+        task.defer(syncShadow)
 
         -- Real pixel scale of the panel (UIScale and any parent scale)
         local function pxScale()
@@ -5375,7 +5560,7 @@ function Library:CreateWindow(opts)
             local id = animId
             Window:_set("min/float/" .. title, c)
             Tween(chevron, { Rotation = c and 90 or 0 }, instant and 0 or 0.2)
-            Tween(line, { BackgroundTransparency = c and 1 or 0 }, instant and 0 or 0.2)
+            Tween(line, { BackgroundTransparency = c and 1 or 0.35 }, instant and 0 or 0.2)
             local full = body.AbsoluteSize.Y / pxScale()
             if instant then
                 clip.Visible = not c
@@ -5393,8 +5578,8 @@ function Library:CreateWindow(opts)
             else
                 clip.Visible = true
                 clip.Size = UDim2.new(1, 0, 0, 0)
-                Tween(clip, { Size = UDim2.new(1, 0, 0, full) }, 0.25)
-                task.delay(0.26, function()
+                Tween(clip, { Size = UDim2.new(1, 0, 0, full) }, 0.26)
+                task.delay(0.27, function()
                     if id == animId then
                         clip.AutomaticSize = Enum.AutomaticSize.Y
                         clip.Size = UDim2.new(1, 0, 0, 0)
@@ -5408,10 +5593,9 @@ function Library:CreateWindow(opts)
             Window:_set("lock/float/" .. title, l)
             if lockImg then
                 lockImg.Image = GetIcon(l and "lock" or "lock-open") or ""
-                Tween(lockImg, { ImageColor3 = l and Theme.Accent or Theme.TextDim }, 0.15)
+                Tween(lockImg, { ImageColor3 = l and tone() or Theme.TextDim }, 0.15)
             end
         end
-        if lockImg and locked then lockImg.ImageColor3 = Theme.Accent end
 
         -- Keep the panel on screen and pull it to an edge when it is close
         local function settle(animate)
@@ -5428,9 +5612,33 @@ function Library:CreateWindow(opts)
             return target
         end
 
-        -- Drag by the header (blocked while locked); border glows while dragging
+        local float = NewContainer(body, "float/" .. title)
+        float.Frame, float.UIScale, float.DefaultPos = frame, fscale, defP
+        float.Name, float.Scale = title, fscale.Scale
+
+        -- Bring this panel above the others
+        local function toFront()
+            if frame.ZIndex >= (Window._floatZ or 0) then return end
+            Window._floatZ += 2
+            frame.ZIndex = Window._floatZ
+            shadow.ZIndex = Window._floatZ - 1
+        end
+
+        -- Hover: border picks up the panel tone
+        frame.MouseEnter:Connect(function()
+            Tween(border, { Color = tone(), Transparency = 0.45 }, 0.15)
+        end)
+        frame.MouseLeave:Connect(function()
+            Tween(border, { Color = Theme.Stroke, Transparency = 0.15 }, 0.2)
+        end)
+
+        -- Drag by the header (blocked while locked); the panel lifts while dragging
         TrackDrag(fHeader, function()
-            if not locked then Tween(border, { Thickness = 2.5 }, 0.12) end
+            toFront()
+            if not locked then
+                setShadow(1.5, 0.15)
+                Tween(fscale, { Scale = float.Scale * 1.015 }, 0.15)
+            end
             return { x = frame.Position.X.Offset, y = frame.Position.Y.Offset, locked = locked }
         end, function(d, ctx)
             if ctx.locked then return end
@@ -5440,25 +5648,26 @@ function Library:CreateWindow(opts)
                 math.round(math.clamp(ctx.y + d.Y, 0, v.Y - 40))
             )
         end, function(ctx)
-            Tween(border, { Thickness = 1.5 }, 0.2)
             if ctx.locked then return end
+            setShadow(1, 0.25)
+            Tween(fscale, { Scale = float.Scale }, 0.2)
             local p = settle(true)
             Window:_set("pos/float/" .. title, { p.X.Offset, p.Y.Offset })
         end)
-
-        local float = NewContainer(body, "float/" .. title)
-        float.Frame, float.UIScale, float.DefaultPos = frame, fscale, defP
-        float.Name, float.Scale = title, fscale.Scale
 
         function float:SetVisible(v)
             visible = v
             if v then
                 frame.Visible = true
-                fscale.Scale = float.Scale * 0.9
-                Tween(fscale, { Scale = float.Scale }, 0.28, Enum.EasingStyle.Back)
+                toFront()
+                fscale.Scale = float.Scale * 0.94
+                setShadow(0.2)
+                Tween(fscale, { Scale = float.Scale }, 0.26, Enum.EasingStyle.Back)
+                setShadow(1, 0.3)
                 task.defer(settle, false)
             else
-                Tween(fscale, { Scale = float.Scale * 0.92 }, 0.12)
+                Tween(fscale, { Scale = float.Scale * 0.95 }, 0.12)
+                setShadow(0.2, 0.12)
                 task.delay(0.13, function()
                     if not visible then frame.Visible = false end
                 end)
@@ -5472,6 +5681,33 @@ function Library:CreateWindow(opts)
         function float:GetLocked() return locked end
         function float:SetTitle(t)
             fTitle.Text = tostring(t)
+        end
+        function float:SetSubtitle(t)
+            if subLbl then subLbl.Text = tostring(t or "") end
+        end
+        -- Small pill next to the title (nil / "" hides it), e.g. a count
+        function float:SetBadge(t)
+            local txt = t ~= nil and tostring(t) or ""
+            badge.Text = txt
+            badge.Visible = txt ~= ""
+            if txt ~= "" then
+                fTitle.AutomaticSize = Enum.AutomaticSize.X
+                fTitle.Size = UDim2.new(0, 0, 1, 0)
+                task.defer(function()
+                    local room = textBox.AbsoluteSize.X / math.max(pxScale(), 0.01)
+                    local bw = badge.AbsoluteSize.X / math.max(pxScale(), 0.01)
+                    if fTitle.AbsoluteSize.X / math.max(pxScale(), 0.01) > room - bw - 6 then
+                        fTitle.AutomaticSize = Enum.AutomaticSize.None
+                        fTitle.Size = UDim2.new(0, math.max(room - bw - 6, 10), 1, 0)
+                    end
+                end)
+            else
+                fitTitle()
+            end
+        end
+        function float:SetAccent(c)
+            o.Accent = typeof(c) == "Color3" and c or nil
+            paint()
         end
 
         closeF.Activated:Connect(function()
@@ -5494,8 +5730,13 @@ function Library:CreateWindow(opts)
                 lastTap = now
             end
         end)
+        -- Pressing anywhere on the panel brings it forward
+        frame.InputBegan:Connect(function(input)
+            if IsPress(input) then toFront() end
+        end)
 
         if collapsed then setCollapsed(true, true) end
+        paint()
 
         table.insert(self.Floats, float)
         return float
@@ -5548,12 +5789,17 @@ function Library:CreateWindow(opts)
         })
         local holderScale = Create("UIScale", { Scale = self:_panelScaleFor("Steal Bar"), Parent = holder })
 
+        -- v3 look: soft shadow under the card, faint accent halo
+        local barShadow = MakeShadow(holder, 14)
+        barShadow.Size = UDim2.fromScale(1, 1)
+        barShadow.ZIndex = 0
+
         local glow = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromScale(0.5, 0.5),
-            Size = UDim2.new(1, 8, 1, 8),
+            Size = UDim2.new(1, 6, 1, 6),
             BackgroundColor3 = Theme.Accent,
-            BackgroundTransparency = 0.88,
+            BackgroundTransparency = 0.93,
             BorderSizePixel = 0,
             Parent = holder,
         })
@@ -5568,18 +5814,30 @@ function Library:CreateWindow(opts)
             Parent = holder,
         })
         Corner(card, 14)
-        local BAR_BG = Color3.fromRGB(24, 40, 46)
+        -- Same card language as the floating panels: solid dark body with
+        -- a faint accent tint at the top, neutral hairline, light top edge
         local bgGrad = Create("UIGradient", { Rotation = 90, Parent = card })
         local function paintBg()
+            local base = Theme.BgPanel:Lerp(Theme.Black, 0.3)
             bgGrad.Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, BAR_BG:Lerp(Theme.Accent, 0.14)),
-                ColorSequenceKeypoint.new(1, BAR_BG:Lerp(Theme.Black, 0.35)),
+                ColorSequenceKeypoint.new(0, base:Lerp(Theme.Accent, 0.07)),
+                ColorSequenceKeypoint.new(1, base),
             })
         end
         paintBg()
         table.insert(self._hooks, paintBg)
-        local cardStroke = Stroke(card, Color3.new(1, 1, 1), 1.6)
-        self:_grad(cardStroke, 45)
+        local cardStroke = Stroke(card, Theme.Stroke, 1)
+        cardStroke.Transparency = 0.15
+        self:_bind(cardStroke, "Color", "Stroke")
+        Create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.new(0.5, 0, 0, 1),
+            Size = UDim2.new(1, -28, 0, 1),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundTransparency = 0.9,
+            BorderSizePixel = 0,
+            Parent = card,
+        })
 
         -- Light sweep across the card (loops while active)
         local sweep = Create("Frame", {
@@ -5588,7 +5846,7 @@ function Library:CreateWindow(opts)
             Size = UDim2.new(0.18, 0, 2.5, 0),
             Rotation = 20,
             BackgroundColor3 = Color3.new(1, 1, 1),
-            BackgroundTransparency = 0.93,
+            BackgroundTransparency = 0.96,
             BorderSizePixel = 0,
             ZIndex = 1,
             Parent = card,
@@ -5920,7 +6178,7 @@ function Library:CreateWindow(opts)
             end)
             glow.BackgroundColor3 = Theme.Green
             glow.BackgroundTransparency = 0.6
-            Tween(glow, { BackgroundColor3 = Theme.Accent, BackgroundTransparency = 0.88 }, 0.8)
+            Tween(glow, { BackgroundColor3 = Theme.Accent, BackgroundTransparency = 0.93 }, 0.8)
         end
 
         function bar:SetVisible(v)
