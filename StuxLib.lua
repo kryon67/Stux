@@ -1,14 +1,14 @@
 --[[
     Stux Hub - UI Library v2
     Layout: Stux window (sidebar tabs, "S" logo, notifications)
-    Components brought over from Serty UI:
+    Components brought over from  UI:
       Groups (cards), Toggle (pill), Chips, Expand, ToggleExpand, Button (glow + shine),
       Stepper, Slider (editable value), Selector, Textbox, ColorPicker, Label,
       keybinds on toggles / buttons (right click, Esc clears), floating panels,
       ripple + hover effects, config saving, resize grip, scale, theme presets,
       settings tab and a round open button for mobile.
     Themes: Stux, Zelqyn, Soul, Jupiter, Serty (+ Custom)
-    Show / hide the window: RightControl (changeable in Settsings)
+    Show / hide the window: RightControl (changeable in Settings)
 ]]
 
 ---------------------------------------------------------------------
@@ -2231,6 +2231,8 @@ function Library:CreateWindow(opts)
     local vp = Viewport()
     Window._defScale = opts.Scale or (TOUCH and math.clamp(vp.Y / 480, 0.6, 0.85) or 1)
     Window._scale = math.clamp(Window:_get("ui/scale", Window._defScale), MIN_SCALE, MAX_SCALE)
+    -- Panels (floating panels + steal bar) have their own scale
+    Window._panelScale = math.clamp(Window:_get("ui/panelscale", opts.PanelScale or Window._defScale), MIN_SCALE, MAX_SCALE)
     -- Transparency (Serty style): 0-100 %, saved in config
     Window._alpha = math.clamp(tonumber(Window:_get("ui/alpha", opts.Transparency or 0)) or 0, 0, 100) / 100
     Window._bgRec = setmetatable({}, { __mode = "k" })
@@ -2775,12 +2777,44 @@ function Library:CreateWindow(opts)
         s = math.clamp(math.floor(s * 20 + 0.5) / 20, MIN_SCALE, MAX_SCALE)
         self._scale = s
         Tween(MainScale, { Scale = s }, 0.18)
-        for _, f in ipairs(self.Floats) do
-            Tween(f.UIScale, { Scale = s }, 0.18)
-        end
         self:_set("ui/scale", s)
         if self._scaleSlider and not silent then
             self._scaleSlider:Set(s, true)
+        end
+    end
+
+    -- Size of the floating panels and the steal bar only
+    -- Saved size of one panel (falls back to the "All" size)
+    function Window:_panelScaleFor(name)
+        local v = tonumber(self:_get("ui/panelscale/" .. tostring(name), nil))
+        return math.clamp(v or self._panelScale, MIN_SCALE, MAX_SCALE)
+    end
+
+    -- target = nil or "All": every panel; otherwise one panel by name
+    -- e.g. Window:SetPanelScale(1.2, false, "Quick Admin")
+    function Window:SetPanelScale(s, silent, target)
+        s = math.clamp(math.floor(s * 20 + 0.5) / 20, MIN_SCALE, MAX_SCALE)
+        local all = target == nil or target == "All"
+        if all then
+            self._panelScale = s
+            self:_set("ui/panelscale", s)
+        end
+        for _, f in ipairs(self.Floats) do
+            if all or f.Name == target then
+                f.Scale = s
+                self:_set("ui/panelscale/" .. tostring(f.Name), s)
+                if f.Frame.Visible then
+                    Tween(f.UIScale, { Scale = s }, 0.18)
+                else
+                    f.UIScale.Scale = s
+                end
+            end
+        end
+        if self._panelScaleSlider and not silent then
+            local shown = self._panelTarget or "All"
+            if all or shown == target then
+                self._panelScaleSlider:Set(s, true)
+            end
         end
     end
 
@@ -3604,6 +3638,7 @@ function Library:CreateWindow(opts)
         self._W, self._H = self._defSize.X, self._defSize.Y
         Tween(Main, { Size = UDim2.fromOffset(self._W, self._H), Position = self._defPos }, 0.35)
         self:SetScale(self._defScale)
+        self:SetPanelScale(self._defScale)
         for _, f in ipairs(self.Floats) do
             Tween(f.Frame, { Position = f.DefaultPos }, 0.35)
         end
@@ -3615,9 +3650,20 @@ function Library:CreateWindow(opts)
     -- Shared element helpers
     -----------------------------------------------------------------
 
+    -- Real scale of an element: the UIScale of the window or panel it is in
+    local function EffScale(inst)
+        local cur = inst
+        while cur and cur ~= Gui do
+            local sc = cur:FindFirstChildOfClass("UIScale")
+            if sc then return sc.Scale end
+            cur = cur.Parent
+        end
+        return Window._scale
+    end
+
     -- Expanding circle where the row was pressed
     local function Ripple(parent, input, z)
-        local sc = Window._scale
+        local sc = EffScale(parent)
         local rel = (InputPos(input) - parent.AbsolutePosition) / sc
         local ripple = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
@@ -4237,7 +4283,7 @@ function Library:CreateWindow(opts)
             local my = token
             Tween(arrow, { Rotation = open and 90 or 0 }, 0.2)
             wrapper.AutomaticSize = Enum.AutomaticSize.None
-            local h = layout.AbsoluteContentSize.Y / math.max(Window._scale, 0.01)
+            local h = layout.AbsoluteContentSize.Y / math.max(EffScale(wrapper), 0.01)
             if open then
                 wrapper.Size = UDim2.new(1, 0, 0, 0)
                 wrapper.Visible = true
@@ -5169,7 +5215,7 @@ function Library:CreateWindow(opts)
         })
         Corner(frame, 10)
         self:_grad(Stroke(frame, Color3.new(1, 1, 1), 1.5), 45)
-        local fscale = Create("UIScale", { Scale = self._scale, Parent = frame })
+        local fscale = Create("UIScale", { Scale = self:_panelScaleFor(title), Parent = frame })
 
         local holder = Create("Frame", {
             Size = UDim2.new(1, 0, 0, 0),
@@ -5256,15 +5302,16 @@ function Library:CreateWindow(opts)
 
         local float = NewContainer(body, "float/" .. title)
         float.Frame, float.UIScale, float.DefaultPos = frame, fscale, defP
+        float.Name, float.Scale = title, fscale.Scale
 
         function float:SetVisible(v)
             visible = v
             if v then
                 frame.Visible = true
-                fscale.Scale = Window._scale * 0.92
-                Tween(fscale, { Scale = Window._scale }, 0.25, Enum.EasingStyle.Back)
+                fscale.Scale = float.Scale * 0.92
+                Tween(fscale, { Scale = float.Scale }, 0.25, Enum.EasingStyle.Back)
             else
-                Tween(fscale, { Scale = Window._scale * 0.94 }, 0.12)
+                Tween(fscale, { Scale = float.Scale * 0.94 }, 0.12)
                 task.delay(0.13, function()
                     if not visible then frame.Visible = false end
                 end)
@@ -5338,7 +5385,7 @@ function Library:CreateWindow(opts)
             Visible = false,
             Parent = FloatRoot,
         })
-        local holderScale = Create("UIScale", { Scale = self._scale, Parent = holder })
+        local holderScale = Create("UIScale", { Scale = self:_panelScaleFor("Steal Bar"), Parent = holder })
 
         local glow = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
@@ -5673,7 +5720,7 @@ function Library:CreateWindow(opts)
         -----------------------------------------------------------------
         -- API
         -----------------------------------------------------------------
-        local bar = { Frame = holder, UIScale = holderScale, DefaultPos = pos0 }
+        local bar = { Frame = holder, UIScale = holderScale, DefaultPos = pos0, Name = "Steal Bar", Scale = holderScale.Scale }
         local visible, state, progress = false, "idle", 0
         local demoToken = 0
 
@@ -5719,10 +5766,10 @@ function Library:CreateWindow(opts)
             visible = v
             if v then
                 holder.Visible = true
-                holderScale.Scale = win._scale * 0.9
-                Tween(holderScale, { Scale = win._scale }, 0.3, Enum.EasingStyle.Back)
+                holderScale.Scale = bar.Scale * 0.9
+                Tween(holderScale, { Scale = bar.Scale }, 0.3, Enum.EasingStyle.Back)
             else
-                Tween(holderScale, { Scale = win._scale * 0.9 }, 0.12)
+                Tween(holderScale, { Scale = bar.Scale * 0.9 }, 0.12)
                 task.delay(0.13, function()
                     if not visible then holder.Visible = false end
                 end)
@@ -5824,6 +5871,37 @@ function Library:CreateWindow(opts)
             Flag = "ui/scale",
             Callback = function(v) self:SetScale(v, true) end,
         })
+
+        -- Panels Scale: pick "All" or one panel, then move the slider.
+        -- Each panel keeps its own saved size.
+        local panelNames = { "All" }
+        for _, f in ipairs(self.Floats) do
+            if f.Name then table.insert(panelNames, f.Name) end
+        end
+        self._panelTarget = "All"
+        local panelSel = g:CreateSelector({
+            Name = "Panel",
+            Options = panelNames,
+            Default = "All",
+            Flag = "ui/paneltarget",
+            Callback = function(name)
+                self._panelTarget = name
+                if self._panelScaleSlider then
+                    local v = name == "All" and self._panelScale or self:_panelScaleFor(name)
+                    self._panelScaleSlider:Set(v, true)
+                end
+            end,
+        })
+        self._panelScaleSlider = g:CreateSlider({
+            Name = "Panels Scale",
+            Min = MIN_SCALE, Max = MAX_SCALE, Increment = 0.05,
+            Default = self._panelScale,
+            Flag = "ui/panelscale/_slider",
+            Callback = function(v) self:SetPanelScale(v, true, self._panelTarget) end,
+        })
+        -- Always start on "All"
+        panelSel:Set("All", true)
+        self._panelScaleSlider:Set(self._panelScale, true)
 
         self._transpSlider = g:CreateSlider({
             Name = "Transparency",
@@ -5935,3 +6013,4 @@ function Library:CreateWindow(opts)
 end
 
 return Library
+rary
