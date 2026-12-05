@@ -5178,11 +5178,13 @@ function Library:CreateWindow(opts)
     end
 
     -----------------------------------------------------------------
-    -- Floating panels (draggable, collapsible, saved position)
+    -- Floating panels v2: icon header, accent line, smooth collapse,
+    -- lock (no drag), snap to screen edges, saved position/state
     -----------------------------------------------------------------
     function Window:CreateFloat(title, o)
         o = o or {}
         local width = o.Width or 190
+        local SNAP, MARGIN = 14, 6
         -- Default spot: columns that fit the screen (never off-screen)
         local defP = o.Position
         if not defP then
@@ -5202,19 +5204,31 @@ function Library:CreateWindow(opts)
             pos = UDim2.fromOffset(math.clamp(saved[1], -width + 70, v.X - 70), math.clamp(saved[2], 0, v.Y - 40))
         end
         local visible = o.Visible ~= false
+        local locked = self._saved["lock/float/" .. title] == true
+        local collapsed = self._saved["min/float/" .. title] == true
 
+        -- Card: dark body with a soft top-to-bottom tint and an animated accent border
         local frame = Create("Frame", {
             Name = title,
             Position = pos,
             Size = UDim2.fromOffset(width, 0),
             AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundColor3 = Theme.Black,
+            BackgroundColor3 = Color3.new(1, 1, 1),
             BorderSizePixel = 0,
             Visible = visible,
             Parent = FloatRoot,
         })
-        Corner(frame, 10)
-        self:_grad(Stroke(frame, Color3.new(1, 1, 1), 1.5), 45)
+        Corner(frame, 12)
+        local bodyGrad = Create("UIGradient", {
+            Color = ColorSequence.new(Theme.BgPanel, Theme.Black),
+            Rotation = 90,
+            Parent = frame,
+        })
+        table.insert(self._hooks, function()
+            bodyGrad.Color = ColorSequence.new(Theme.BgPanel, Theme.Black)
+        end)
+        local border = Stroke(frame, Color3.new(1, 1, 1), 1.5)
+        self:_grad(border, 45)
         local fscale = Create("UIScale", { Scale = self:_panelScaleFor(title), Parent = frame })
 
         local holder = Create("Frame", {
@@ -5225,79 +5239,211 @@ function Library:CreateWindow(opts)
         })
         Create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = holder })
 
-        local headerH = TOUCH and 32 or 28
+        -- Header
+        local headerH = TOUCH and 34 or 30
         local fHeader = Create("Frame", {
             LayoutOrder = 1,
             Size = UDim2.new(1, 0, 0, headerH),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
-            ClipsDescendants = true,
             Parent = holder,
         })
-        -- Header fill: one frame, taller than the header when the body
-        -- is open so its bottom corners get clipped (square bottom).
-        local hFill = Create("Frame", {
-            Size = UDim2.new(1, 0, 0, headerH + 12),
-            BackgroundColor3 = Theme.BgPanel,
-            BorderSizePixel = 0,
-            ZIndex = 0,
-            Parent = fHeader,
-        })
-        Corner(hFill, 10)
-        local function setHeaderOpen(open)
-            hFill.Size = UDim2.new(1, 0, 0, open and headerH + 12 or headerH)
+
+        -- Icon (o.Icon = Lucide name / asset id) or a small accent badge
+        local iconId = GetIcon(o.Icon)
+        local leftX = 10
+        if iconId then
+            local ic = Create("ImageLabel", {
+                AnchorPoint = Vector2.new(0, 0.5),
+                Position = UDim2.new(0, 9, 0.5, 0),
+                Size = UDim2.fromOffset(14, 14),
+                BackgroundTransparency = 1,
+                Image = iconId,
+                ImageColor3 = Color3.new(1, 1, 1),
+                Parent = fHeader,
+            })
+            self:_grad(ic, 45)
+            leftX = 29
+        else
+            local badge = Create("Frame", {
+                AnchorPoint = Vector2.new(0, 0.5),
+                Position = UDim2.new(0, 10, 0.5, 0),
+                Size = UDim2.fromOffset(6, 6),
+                BackgroundColor3 = Color3.new(1, 1, 1),
+                BorderSizePixel = 0,
+                Parent = fHeader,
+            })
+            Corner(badge, 3)
+            self:_grad(badge, 45)
+            leftX = 22
         end
-        local pip = Create("Frame", {
-            AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, 8, 0.5, 0),
-            Size = UDim2.fromOffset(3, 12),
-            BackgroundColor3 = Color3.new(1, 1, 1),
-            BorderSizePixel = 0,
-            Parent = fHeader,
-        })
-        Corner(pip, 2)
-        self:_grad(pip, 90)
+
+        -- Header buttons (right side): close, collapse, and lock when there is room
+        local bs = TOUCH and 24 or 20
+        local function iconButton(icon, xOff, idle)
+            idle = idle or function() return Theme.TextDim end
+            local b = HeaderButton(fHeader, "", xOff, bs)
+            local img = Create("ImageLabel", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(12, 12),
+                BackgroundTransparency = 1,
+                Image = GetIcon(icon) or "",
+                ImageColor3 = Theme.TextDim,
+                ZIndex = 6,
+                Parent = b,
+            })
+            b.MouseEnter:Connect(function() Tween(img, { ImageColor3 = Theme.Text }, 0.12) end)
+            b.MouseLeave:Connect(function() Tween(img, { ImageColor3 = idle() }, 0.12) end)
+            return b, img
+        end
+        local closeF, closeImg = iconButton("x", -5)
+        closeF.MouseEnter:Connect(function() Tween(closeImg, { ImageColor3 = Theme.Red }, 0.12) end)
+        local collapse, chevron = iconButton("chevron-down", -5 - bs)
+        local lockB, lockImg
+        local showLock = o.Lock ~= false and width >= 170
+        if showLock then
+            lockB, lockImg = iconButton(locked and "lock" or "lock-open", -5 - bs * 2, function()
+                return locked and Theme.Accent or Theme.TextDim
+            end)
+        end
+        local buttonsW = bs * (showLock and 3 or 2) + 8
+
         local fTitle = Create("TextLabel", {
-            Position = UDim2.fromOffset(18, 0),
-            Size = UDim2.new(1, -70, 1, 0),
+            Position = UDim2.fromOffset(leftX, 0),
+            Size = UDim2.new(1, -(leftX + buttonsW), 1, 0),
             BackgroundTransparency = 1,
             Text = title,
             TextColor3 = Color3.new(1, 1, 1),
             Font = FONT_BOLD,
-            TextSize = 11,
+            TextSize = TOUCH and 12 or 11,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd,
             Parent = fHeader,
         })
         self:_grad(fTitle, 0)
-        local bs = TOUCH and 24 or 20
-        local closeF = HeaderButton(fHeader, "x", -4, bs)
-        local collapse = HeaderButton(fHeader, "-", -4 - bs, bs)
 
-        local body = Create("Frame", {
+        -- Accent line under the header (fades at both ends)
+        local line = Create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 1),
+            Position = UDim2.new(0.5, 0, 1, 0),
+            Size = UDim2.new(1, -16, 0, 1),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BorderSizePixel = 0,
+            Parent = fHeader,
+        })
+        local lineGrad = self:_grad(line, 0, false)
+        lineGrad.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.2, 0.35),
+            NumberSequenceKeypoint.new(0.8, 0.35),
+            NumberSequenceKeypoint.new(1, 1),
+        })
+
+        -- Body inside a clip frame so collapse can animate its height
+        local clip = Create("Frame", {
             LayoutOrder = 2,
             Size = UDim2.new(1, 0, 0, 0),
             AutomaticSize = Enum.AutomaticSize.Y,
             BackgroundTransparency = 1,
+            ClipsDescendants = true,
             Parent = holder,
         })
-        Create("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder, Parent = body })
+        local body = Create("Frame", {
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1,
+            Parent = clip,
+        })
+        Create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = body })
         Create("UIPadding", {
-            PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 8),
-            PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6),
+            PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 8),
+            PaddingLeft = UDim.new(0, 7), PaddingRight = UDim.new(0, 7),
             Parent = body,
         })
 
+        -- Real pixel scale of the panel (UIScale and any parent scale)
+        local function pxScale()
+            local w = frame.AbsoluteSize.X
+            return (w > 0) and (w / width) or 1
+        end
+
+        local animId = 0
+        local function setCollapsed(c, instant)
+            collapsed = c
+            animId += 1
+            local id = animId
+            Window:_set("min/float/" .. title, c)
+            Tween(chevron, { Rotation = c and 90 or 0 }, instant and 0 or 0.2)
+            Tween(line, { BackgroundTransparency = c and 1 or 0 }, instant and 0 or 0.2)
+            local full = body.AbsoluteSize.Y / pxScale()
+            if instant then
+                clip.Visible = not c
+                clip.AutomaticSize = c and Enum.AutomaticSize.None or Enum.AutomaticSize.Y
+                clip.Size = UDim2.new(1, 0, 0, 0)
+                return
+            end
+            clip.AutomaticSize = Enum.AutomaticSize.None
+            if c then
+                clip.Size = UDim2.new(1, 0, 0, full)
+                Tween(clip, { Size = UDim2.new(1, 0, 0, 0) }, 0.22)
+                task.delay(0.23, function()
+                    if id == animId then clip.Visible = false end
+                end)
+            else
+                clip.Visible = true
+                clip.Size = UDim2.new(1, 0, 0, 0)
+                Tween(clip, { Size = UDim2.new(1, 0, 0, full) }, 0.25)
+                task.delay(0.26, function()
+                    if id == animId then
+                        clip.AutomaticSize = Enum.AutomaticSize.Y
+                        clip.Size = UDim2.new(1, 0, 0, 0)
+                    end
+                end)
+            end
+        end
+
+        local function setLocked(l)
+            locked = l
+            Window:_set("lock/float/" .. title, l)
+            if lockImg then
+                lockImg.Image = GetIcon(l and "lock" or "lock-open") or ""
+                Tween(lockImg, { ImageColor3 = l and Theme.Accent or Theme.TextDim }, 0.15)
+            end
+        end
+        if lockImg and locked then lockImg.ImageColor3 = Theme.Accent end
+
+        -- Keep the panel on screen and pull it to an edge when it is close
+        local function settle(animate)
+            local v = Viewport()
+            local w, h = frame.AbsoluteSize.X, frame.AbsoluteSize.Y
+            local x, y = frame.Position.X.Offset, frame.Position.Y.Offset
+            x = math.clamp(x, MARGIN, math.max(v.X - w - MARGIN, MARGIN))
+            y = math.clamp(y, MARGIN, math.max(v.Y - h - MARGIN, MARGIN))
+            if x - MARGIN < SNAP then x = MARGIN end
+            if (v.X - w - MARGIN) - x < SNAP then x = math.max(v.X - w - MARGIN, MARGIN) end
+            if y - MARGIN < SNAP then y = MARGIN end
+            local target = UDim2.fromOffset(math.round(x), math.round(y))
+            if animate then Tween(frame, { Position = target }, 0.18) else frame.Position = target end
+            return target
+        end
+
+        -- Drag by the header (blocked while locked); border glows while dragging
         TrackDrag(fHeader, function()
-            return { x = frame.Position.X.Offset, y = frame.Position.Y.Offset }
+            if not locked then Tween(border, { Thickness = 2.5 }, 0.12) end
+            return { x = frame.Position.X.Offset, y = frame.Position.Y.Offset, locked = locked }
         end, function(d, ctx)
+            if ctx.locked then return end
             local v = Viewport()
             frame.Position = UDim2.fromOffset(
                 math.round(math.clamp(ctx.x + d.X, -frame.AbsoluteSize.X + 70, v.X - 70)),
                 math.round(math.clamp(ctx.y + d.Y, 0, v.Y - 40))
             )
-        end, function()
-            Window:_set("pos/float/" .. title, { frame.Position.X.Offset, frame.Position.Y.Offset })
+        end, function(ctx)
+            Tween(border, { Thickness = 1.5 }, 0.2)
+            if ctx.locked then return end
+            local p = settle(true)
+            Window:_set("pos/float/" .. title, { p.X.Offset, p.Y.Offset })
         end)
 
         local float = NewContainer(body, "float/" .. title)
@@ -5308,10 +5454,11 @@ function Library:CreateWindow(opts)
             visible = v
             if v then
                 frame.Visible = true
-                fscale.Scale = float.Scale * 0.92
-                Tween(fscale, { Scale = float.Scale }, 0.25, Enum.EasingStyle.Back)
+                fscale.Scale = float.Scale * 0.9
+                Tween(fscale, { Scale = float.Scale }, 0.28, Enum.EasingStyle.Back)
+                task.defer(settle, false)
             else
-                Tween(fscale, { Scale = float.Scale * 0.94 }, 0.12)
+                Tween(fscale, { Scale = float.Scale * 0.92 }, 0.12)
                 task.delay(0.13, function()
                     if not visible then frame.Visible = false end
                 end)
@@ -5319,22 +5466,36 @@ function Library:CreateWindow(opts)
         end
         function float:GetVisible() return visible end
         function float:Toggle() self:SetVisible(not visible) end
+        function float:SetCollapsed(c) setCollapsed(c == true) end
+        function float:GetCollapsed() return collapsed end
+        function float:SetLocked(l) setLocked(l == true) end
+        function float:GetLocked() return locked end
+        function float:SetTitle(t)
+            fTitle.Text = tostring(t)
+        end
 
         closeF.Activated:Connect(function()
             float:SetVisible(false)
             if float.OnClose then task.spawn(float.OnClose) end
         end)
-        collapse.Activated:Connect(function()
-            body.Visible = not body.Visible
-            setHeaderOpen(body.Visible)
-            collapse.Text = body.Visible and "-" or "+"
-            Window:_set("min/float/" .. title, not body.Visible)
-        end)
-        if self._saved["min/float/" .. title] == true then
-            body.Visible = false
-            setHeaderOpen(false)
-            collapse.Text = "+"
+        collapse.Activated:Connect(function() setCollapsed(not collapsed) end)
+        if lockB then
+            lockB.Activated:Connect(function() setLocked(not locked) end)
         end
+        -- Double-click / double-tap the header to collapse
+        local lastTap = 0
+        fHeader.InputBegan:Connect(function(input)
+            if not IsPress(input) then return end
+            local now = os.clock()
+            if now - lastTap < 0.3 then
+                setCollapsed(not collapsed)
+                lastTap = 0
+            else
+                lastTap = now
+            end
+        end)
+
+        if collapsed then setCollapsed(true, true) end
 
         table.insert(self.Floats, float)
         return float
