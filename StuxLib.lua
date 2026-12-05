@@ -2231,6 +2231,10 @@ function Library:CreateWindow(opts)
     local vp = Viewport()
     Window._defScale = opts.Scale or (TOUCH and math.clamp(vp.Y / 480, 0.6, 0.85) or 1)
     Window._scale = math.clamp(Window:_get("ui/scale", Window._defScale), MIN_SCALE, MAX_SCALE)
+    -- Transparency (Serty style): 0-100 %, saved in config
+    Window._alpha = math.clamp(tonumber(Window:_get("ui/alpha", opts.Transparency or 0)) or 0, 0, 100) / 100
+    Window._bgRec = setmetatable({}, { __mode = "k" })
+    Window._txtRec = setmetatable({}, { __mode = "k" })
 
     local HEADER_H = TOUCH and 48 or 46
     local SIDEBAR_W = TOUCH and 120 or 140
@@ -2259,6 +2263,80 @@ function Library:CreateWindow(opts)
     })
     Mount(Gui)
     Window.Gui = Gui
+
+    -----------------------------------------------------------------
+    -- Transparency (ported from Serty)
+    -- Every dark background in the GUI fades by the same amount,
+    -- accent colored parts stay solid, and text gets a soft black
+    -- outline when it is very see-through so it stays readable.
+    -----------------------------------------------------------------
+    local function bgIsDark(inst)
+        local c = inst.BackgroundColor3
+        return c.R * 0.299 + c.G * 0.587 + c.B * 0.114 <= 0.3
+    end
+    local function strokeFor(a)
+        if a <= 0.35 then return 1 end
+        return 1 - 0.65 * math.clamp((a - 0.35) / 0.5, 0, 1)
+    end
+
+    function Window:_applyBg(inst, rec)
+        local a = self._alpha
+        local target = rec.normal
+        if a > 0 and rec.normal < 1 and bgIsDark(inst) then
+            target = a + rec.normal * (1 - a)
+        end
+        rec.applied = target
+        inst.BackgroundTransparency = target
+    end
+
+    function Window:_applyStroke(inst)
+        if not self._txtRec[inst] then return end
+        local st = strokeFor(self._alpha)
+        if st >= 1 then
+            inst.TextStrokeTransparency = 1
+        else
+            inst.TextStrokeColor3 = Color3.new(0, 0, 0)
+            inst.TextStrokeTransparency = st
+        end
+    end
+
+    function Window:_alphaRegister(inst)
+        if not inst:IsA("GuiObject") or self._bgRec[inst] then return end
+        local rec = { normal = inst.BackgroundTransparency, applied = inst.BackgroundTransparency }
+        self._bgRec[inst] = rec
+        -- Keep tweens/hover working: a new value becomes the "normal" one
+        inst:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
+            if math.abs(inst.BackgroundTransparency - rec.applied) < 1e-6 then return end
+            rec.normal = inst.BackgroundTransparency
+            self:_applyBg(inst, rec)
+        end)
+        if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+            if inst.TextStrokeTransparency >= 1 then
+                self._txtRec[inst] = true
+                self:_applyStroke(inst)
+            end
+        end
+        if self._alpha > 0 then self:_applyBg(inst, rec) end
+    end
+
+    -- pct: 0 = solid, 100 = fully see-through
+    function Window:SetTransparency(pct, fromSlider)
+        local a = math.clamp((tonumber(pct) or 0) / 100, 0, 1)
+        self._alpha = a
+        for inst, rec in pairs(self._bgRec) do
+            if inst.Parent then self:_applyBg(inst, rec) end
+        end
+        for inst in pairs(self._txtRec) do
+            if inst.Parent then self:_applyStroke(inst) end
+        end
+        if not fromSlider then
+            self:_set("ui/alpha", a * 100)
+            if self._transpSlider then self._transpSlider:Set(a * 100, true) end
+        end
+    end
+    Window.SetAlpha = Window.SetTransparency
+
+    Gui.DescendantAdded:Connect(function(d) Window:_alphaRegister(d) end)
 
     local Root = Create("Frame", {
         Name = "Root",
@@ -2357,22 +2435,22 @@ function Library:CreateWindow(opts)
     local Header = Create("Frame", {
         Name = "Header",
         Size = UDim2.new(1, 0, 0, HEADER_H),
-        BackgroundColor3 = Theme.BgPanel,
+        BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ClipsDescendants = true,
         Parent = Main,
     })
-    Corner(Header, 12)
-    Create("Frame", {
-        Name = "SquareBottom",
-        AnchorPoint = Vector2.new(0, 1),
-        Position = UDim2.fromScale(0, 1),
-        Size = UDim2.new(1, 0, 0, 12),
+    -- Header fill: rounded top, the bottom corners are clipped away.
+    -- One single frame so transparency looks even (no double layer).
+    local HeaderFill = Create("Frame", {
+        Name = "Fill",
+        Size = UDim2.new(1, 0, 0, HEADER_H + 14),
         BackgroundColor3 = Theme.BgPanel,
         BorderSizePixel = 0,
         ZIndex = 0,
         Parent = Header,
     })
+    Corner(HeaderFill, 12)
 
     -- Light sweep moving across the header
     local scan = Create("Frame", {
@@ -2563,6 +2641,7 @@ function Library:CreateWindow(opts)
     })
     Corner(Sidebar, 10)
     Stroke(Sidebar, Theme.Stroke)
+
 
     local TabList = Create("ScrollingFrame", {
         Size = UDim2.new(1, 0, 1, -50),
@@ -5516,6 +5595,14 @@ function Library:CreateWindow(opts)
             Default = self._scale,
             Flag = "ui/scale",
             Callback = function(v) self:SetScale(v, true) end,
+        })
+
+        self._transpSlider = g:CreateSlider({
+            Name = "Transparency",
+            Min = 0, Max = 100, Increment = 5,
+            Default = self._alpha * 100,
+            Flag = "ui/alpha",
+            Callback = function(v) self:SetTransparency(v, true) end,
         })
 
         local picker1, picker2, themeSel
