@@ -5408,7 +5408,7 @@ function Library:CreateWindow(opts)
         -- Icon chip: tinted square with the panel icon (or its first letter)
         -- Narrow panels get a small tone dot instead of the chip so the title fits
         local compact = width < 160
-        local CHIP = compact and 8 or (TOUCH and 24 or 22)
+        local CHIP = 0   -- no icon in the panel header (title only)
         local chip = Create("Frame", {
             AnchorPoint = Vector2.new(0, 0.5),
             Position = UDim2.new(0, 8, 0.5, 0),
@@ -5416,6 +5416,7 @@ function Library:CreateWindow(opts)
             BackgroundColor3 = tone(),
             BackgroundTransparency = 0.82,
             BorderSizePixel = 0,
+            Visible = false,
             Parent = fHeader,
         })
         Corner(chip, compact and 4 or 7)
@@ -5479,7 +5480,7 @@ function Library:CreateWindow(opts)
             end)
         end
         local buttonsW = bs * (showLock and 2 or 1) + 10
-        local textX = 8 + CHIP + (compact and 6 or 8)
+        local textX = 12
 
         -- Title (+ optional subtitle) and a small badge pill
         local textBox = Create("Frame", {
@@ -5887,9 +5888,12 @@ function Library:CreateWindow(opts)
         end
         -- Double-click / double-tap the panel name to collapse (buttons don't count)
         local lastTap = 0
-        textBox.Active = true
-        textBox.InputBegan:Connect(function(input)
+        fHeader.InputBegan:Connect(function(input)
             if not IsPress(input) then return end
+            -- Only a tap on the title area counts (not empty header or buttons)
+            local p = input.Position
+            local a, sz = textBox.AbsolutePosition, textBox.AbsoluteSize
+            if p.X < a.X or p.X > a.X + sz.X or p.Y < a.Y or p.Y > a.Y + sz.Y then return end
             local now = os.clock()
             if now - lastTap < 0.3 then
                 setCollapsed(not collapsed)
