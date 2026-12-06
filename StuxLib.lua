@@ -2231,8 +2231,9 @@ function Library:CreateWindow(opts)
     local vp = Viewport()
     Window._defScale = opts.Scale or (TOUCH and math.clamp(vp.Y / 480, 0.6, 0.85) or 1)
     Window._scale = math.clamp(Window:_get("ui/scale", Window._defScale), MIN_SCALE, MAX_SCALE)
-    -- Panels (floating panels + steal bar) have their own scale
-    Window._panelScale = math.clamp(Window:_get("ui/panelscale", opts.PanelScale or Window._defScale), MIN_SCALE, MAX_SCALE)
+    -- Panels (floating panels + steal bar) use a fixed scale; their size is
+    -- changed with the corner grip instead of a scale slider
+    Window._panelScale = math.clamp(opts.PanelScale or Window._defScale, MIN_SCALE, MAX_SCALE)
     -- Transparency (Serty style): 0-100 %, saved in config
     Window._alpha = math.clamp(tonumber(Window:_get("ui/alpha", opts.Transparency or 0)) or 0, 0, 100) / 100
     Window._bgRec = setmetatable({}, { __mode = "k" })
@@ -2847,36 +2848,25 @@ function Library:CreateWindow(opts)
     end
 
     -- Size of the floating panels and the steal bar only
-    -- Saved size of one panel (falls back to the "All" size)
-    function Window:_panelScaleFor(name)
-        local v = tonumber(self:_get("ui/panelscale/" .. tostring(name), nil))
-        return math.clamp(v or self._panelScale, MIN_SCALE, MAX_SCALE)
+    -- Scale of a panel (same for all; size is set with the grip)
+    function Window:_panelScaleFor(_)
+        return self._panelScale
     end
 
-    -- target = nil or "All": every panel; otherwise one panel by name
-    -- e.g. Window:SetPanelScale(1.2, false, "Quick Admin")
-    function Window:SetPanelScale(s, silent, target)
+    -- Kept for scripts that still call it: scales panels for this session
+    -- only (not saved). Panel size is normally changed with the corner grip.
+    function Window:SetPanelScale(s, _, target)
         s = math.clamp(math.floor(s * 20 + 0.5) / 20, MIN_SCALE, MAX_SCALE)
         local all = target == nil or target == "All"
-        if all then
-            self._panelScale = s
-            self:_set("ui/panelscale", s)
-        end
+        if all then self._panelScale = s end
         for _, f in ipairs(self.Floats) do
             if all or f.Name == target then
                 f.Scale = s
-                self:_set("ui/panelscale/" .. tostring(f.Name), s)
                 if f.Frame.Visible then
                     Tween(f.UIScale, { Scale = s }, 0.18)
                 else
                     f.UIScale.Scale = s
                 end
-            end
-        end
-        if self._panelScaleSlider and not silent then
-            local shown = self._panelTarget or "All"
-            if all or shown == target then
-                self._panelScaleSlider:Set(s, true)
             end
         end
     end
@@ -3704,6 +3694,8 @@ function Library:CreateWindow(opts)
         self:SetPanelScale(self._defScale)
         for _, f in ipairs(self.Floats) do
             Tween(f.Frame, { Position = f.DefaultPos }, 0.35)
+            -- Back to the default width and "fit content" height
+            if f.SetSize then f:SetSize(f.DefaultWidth, 0) end
         end
         self:_set("size/main", { self._W, self._H })
         self:_set("pos/main", { self._defPos.X.Offset, self._defPos.Y.Offset })
@@ -5309,6 +5301,16 @@ function Library:CreateWindow(opts)
     function Window:CreateFloat(title, o)
         o = o or {}
         local width = o.Width or 190
+        -- Size set with the corner grip: { width, bodyHeight } (height 0 = fit content)
+        local MIN_W, MAX_W, MIN_H = 130, 520, 40
+        local customH
+        do
+            local sz = self._saved["size/float/" .. title]
+            if type(sz) == "table" then
+                if tonumber(sz[1]) then width = math.clamp(tonumber(sz[1]), MIN_W, MAX_W) end
+                if tonumber(sz[2]) and tonumber(sz[2]) > 0 then customH = math.max(tonumber(sz[2]), MIN_H) end
+            end
+        end
         local SNAP, MARGIN, RADIUS = 14, 6, 14
         -- Default spot: columns that fit the screen (never off-screen)
         local defP = o.Position
@@ -5573,13 +5575,21 @@ function Library:CreateWindow(opts)
             Parent = fHeader,
         })
 
-        -- Body inside a clip frame so collapse can animate its height
-        local clip = Create("Frame", {
+        -- Body inside a clip (scrolling) frame: collapse animates its height,
+        -- and a height set with the grip scrolls the content
+        local clip = Create("ScrollingFrame", {
             LayoutOrder = 2,
-            Size = UDim2.new(1, 0, 0, 0),
-            AutomaticSize = Enum.AutomaticSize.Y,
+            Size = UDim2.new(1, 0, 0, customH or 0),
+            AutomaticSize = customH and Enum.AutomaticSize.None or Enum.AutomaticSize.Y,
             BackgroundTransparency = 1,
+            BorderSizePixel = 0,
             ClipsDescendants = true,
+            CanvasSize = UDim2.new(),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            ScrollingDirection = Enum.ScrollingDirection.Y,
+            ScrollBarThickness = 3,
+            ScrollBarImageColor3 = Theme.Stroke,
+            ElasticBehavior = Enum.ElasticBehavior.Never,
             Parent = holder,
         })
         local body = Create("Frame", {
@@ -5614,6 +5624,7 @@ function Library:CreateWindow(opts)
             fTitle.TextColor3 = Theme.Text
             if subLbl then subLbl.TextColor3 = Theme.TextDim end
             border.Color = Theme.Stroke
+            clip.ScrollBarImageColor3 = Theme.Stroke
         end
         table.insert(self._hooks, paint)
 
@@ -5643,11 +5654,11 @@ function Library:CreateWindow(opts)
             Window:_set("min/float/" .. title, c)
             Tween(chevron, { Rotation = c and 90 or 0 }, instant and 0 or 0.2)
             Tween(line, { BackgroundTransparency = c and 1 or 0.35 }, instant and 0 or 0.2)
-            local full = body.AbsoluteSize.Y / pxScale()
+            local full = customH or (body.AbsoluteSize.Y / pxScale())
             if instant then
                 clip.Visible = not c
-                clip.AutomaticSize = c and Enum.AutomaticSize.None or Enum.AutomaticSize.Y
-                clip.Size = UDim2.new(1, 0, 0, 0)
+                clip.AutomaticSize = (c or customH) and Enum.AutomaticSize.None or Enum.AutomaticSize.Y
+                clip.Size = UDim2.new(1, 0, 0, (not c and customH) or 0)
                 return
             end
             clip.AutomaticSize = Enum.AutomaticSize.None
@@ -5663,8 +5674,12 @@ function Library:CreateWindow(opts)
                 Tween(clip, { Size = UDim2.new(1, 0, 0, full) }, 0.26)
                 task.delay(0.27, function()
                     if id == animId then
-                        clip.AutomaticSize = Enum.AutomaticSize.Y
-                        clip.Size = UDim2.new(1, 0, 0, 0)
+                        if customH then
+                            clip.Size = UDim2.new(1, 0, 0, customH)
+                        else
+                            clip.AutomaticSize = Enum.AutomaticSize.Y
+                            clip.Size = UDim2.new(1, 0, 0, 0)
+                        end
                     end
                 end)
             end
@@ -5697,6 +5712,7 @@ function Library:CreateWindow(opts)
         local float = NewContainer(body, "float/" .. title)
         float.Frame, float.UIScale, float.DefaultPos = frame, fscale, defP
         float.Name, float.Scale = title, fscale.Scale
+        float.DefaultWidth = o.Width or 190
 
         -- Bring this panel above the others
         local function toFront()
@@ -5736,6 +5752,60 @@ function Library:CreateWindow(opts)
             local p = settle(true)
             Window:_set("pos/float/" .. title, { p.X.Offset, p.Y.Offset })
         end)
+
+        -- Corner grip (///): drag to change width and height (saved per panel).
+        -- Dragging down past the content height goes back to "fit content".
+        do
+            local grip = MakeGrip(frame)
+            grip.ZIndex = 30
+            local function applyH(h)
+                customH = h
+                if collapsed then return end
+                if h then
+                    clip.AutomaticSize = Enum.AutomaticSize.None
+                    clip.Size = UDim2.new(1, 0, 0, h)
+                else
+                    clip.AutomaticSize = Enum.AutomaticSize.Y
+                    clip.Size = UDim2.new(1, 0, 0, 0)
+                end
+            end
+            TrackDrag(grip, function()
+                toFront()
+                local px = math.max(pxScale(), 0.01)
+                return {
+                    w = width,
+                    h = customH or (clip.AbsoluteSize.Y / px),
+                    px = px,
+                    locked = locked,
+                }
+            end, function(d, ctx)
+                if ctx.locked then return end
+                local v = Viewport()
+                local maxW = math.min(MAX_W, (v.X - 2 * MARGIN) / ctx.px)
+                width = math.floor(math.clamp(ctx.w + d.X / ctx.px, MIN_W, math.max(maxW, MIN_W)))
+                frame.Size = UDim2.fromOffset(width, 0)
+                if not collapsed then
+                    local content = body.AbsoluteSize.Y / ctx.px
+                    local h = math.floor(math.max(ctx.h + d.Y / ctx.px, MIN_H))
+                    applyH(h < content - 1 and h or nil)
+                end
+            end, function(ctx)
+                if ctx.locked then return end
+                fitTitle()
+                settle(true)
+                Window:_set("size/float/" .. title, { width, customH or 0 })
+            end)
+            -- Grip only while the body is open
+            local function gripVis() grip.Visible = not collapsed end
+            clip:GetPropertyChangedSignal("Visible"):Connect(gripVis)
+            gripVis()
+            float.SetSize = function(_, w, h)
+                if w then width = math.clamp(w, MIN_W, MAX_W); frame.Size = UDim2.fromOffset(width, 0) end
+                applyH(h and h > 0 and math.max(h, MIN_H) or nil)
+                fitTitle()
+                Window:_set("size/float/" .. title, { width, customH or 0 })
+            end
+        end
 
         function float:SetVisible(v)
             visible = v
@@ -6372,37 +6442,6 @@ function Library:CreateWindow(opts)
             Flag = "ui/scale",
             Callback = function(v) self:SetScale(v, true) end,
         })
-
-        -- Panels Scale: pick "All" or one panel, then move the slider.
-        -- Each panel keeps its own saved size.
-        local panelNames = { "All" }
-        for _, f in ipairs(self.Floats) do
-            if f.Name then table.insert(panelNames, f.Name) end
-        end
-        self._panelTarget = "All"
-        local panelSel = g:CreateSelector({
-            Name = "Panel",
-            Options = panelNames,
-            Default = "All",
-            Flag = "ui/paneltarget",
-            Callback = function(name)
-                self._panelTarget = name
-                if self._panelScaleSlider then
-                    local v = name == "All" and self._panelScale or self:_panelScaleFor(name)
-                    self._panelScaleSlider:Set(v, true)
-                end
-            end,
-        })
-        self._panelScaleSlider = g:CreateSlider({
-            Name = "Panels Scale",
-            Min = MIN_SCALE, Max = MAX_SCALE, Increment = 0.05,
-            Default = self._panelScale,
-            Flag = "ui/panelscale/_slider",
-            Callback = function(v) self:SetPanelScale(v, true, self._panelTarget) end,
-        })
-        -- Always start on "All"
-        panelSel:Set("All", true)
-        self._panelScaleSlider:Set(self._panelScale, true)
 
         self._transpSlider = g:CreateSlider({
             Name = "Transparency",
