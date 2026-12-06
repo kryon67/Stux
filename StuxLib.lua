@@ -5451,7 +5451,7 @@ function Library:CreateWindow(opts)
             })
         end
 
-        -- Header buttons (right side): close, collapse, and lock when there is room
+        -- Header buttons (right side): collapse, and lock when there is room (no close)
         local bs = TOUCH and 24 or 20
         local function iconButton(icon, xOff, idle)
             idle = idle or function() return Theme.TextDim end
@@ -5470,17 +5470,15 @@ function Library:CreateWindow(opts)
             b.MouseLeave:Connect(function() Tween(img, { ImageColor3 = idle() }, 0.12) end)
             return b, img
         end
-        local closeF, closeImg = iconButton("x", -6)
-        closeF.MouseEnter:Connect(function() Tween(closeImg, { ImageColor3 = Theme.Red }, 0.12) end)
-        local collapse, chevron = iconButton("chevron-down", -6 - bs)
+        local collapse, chevron = iconButton("chevron-down", -6)
         local lockB, lockImg
         local showLock = o.Lock ~= false and width >= 170
         if showLock then
-            lockB, lockImg = iconButton(locked and "lock" or "lock-open", -6 - bs * 2, function()
+            lockB, lockImg = iconButton(locked and "lock" or "lock-open", -6 - bs, function()
                 return locked and tone() or Theme.TextDim
             end)
         end
-        local buttonsW = bs * (showLock and 3 or 2) + 10
+        local buttonsW = bs * (showLock and 2 or 1) + 10
         local textX = 8 + CHIP + (compact and 6 or 8)
 
         -- Title (+ optional subtitle) and a small badge pill
@@ -5575,28 +5573,35 @@ function Library:CreateWindow(opts)
             Parent = fHeader,
         })
 
-        -- Body inside a clip (scrolling) frame: collapse animates its height,
-        -- and a height set with the grip scrolls the content
-        local clip = Create("ScrollingFrame", {
+        -- Body inside a clip frame so collapse can animate its height.
+        -- Fit-content mode: body sits in the clip and the panel follows it.
+        -- Custom height (grip): body moves into a scroller of that height.
+        local clip = Create("Frame", {
             LayoutOrder = 2,
             Size = UDim2.new(1, 0, 0, customH or 0),
             AutomaticSize = customH and Enum.AutomaticSize.None or Enum.AutomaticSize.Y,
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
             ClipsDescendants = true,
+            Parent = holder,
+        })
+        local scroller = Create("ScrollingFrame", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
             CanvasSize = UDim2.new(),
             AutomaticCanvasSize = Enum.AutomaticSize.Y,
             ScrollingDirection = Enum.ScrollingDirection.Y,
             ScrollBarThickness = 3,
             ScrollBarImageColor3 = Theme.Stroke,
             ElasticBehavior = Enum.ElasticBehavior.Never,
-            Parent = holder,
+            Visible = customH ~= nil,
+            Parent = clip,
         })
         local body = Create("Frame", {
             Size = UDim2.new(1, 0, 0, 0),
             AutomaticSize = Enum.AutomaticSize.Y,
             BackgroundTransparency = 1,
-            Parent = clip,
+            Parent = customH and scroller or clip,
         })
         Create("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = body })
         Create("UIPadding", {
@@ -5624,7 +5629,7 @@ function Library:CreateWindow(opts)
             fTitle.TextColor3 = Theme.Text
             if subLbl then subLbl.TextColor3 = Theme.TextDim end
             border.Color = Theme.Stroke
-            clip.ScrollBarImageColor3 = Theme.Stroke
+            scroller.ScrollBarImageColor3 = Theme.Stroke
         end
         table.insert(self._hooks, paint)
 
@@ -5753,13 +5758,27 @@ function Library:CreateWindow(opts)
             Window:_set("pos/float/" .. title, { p.X.Offset, p.Y.Offset })
         end)
 
-        -- Corner grip (///): drag to change width and height (saved per panel).
-        -- Dragging down past the content height goes back to "fit content".
+        -- Corner grip (///) in a footer row at the bottom-right of the body:
+        -- drag sideways for width, up/down for height (saved per panel).
+        -- Dragging down to the content height goes back to "fit content".
         do
-            local grip = MakeGrip(frame)
+            local footer = Create("Frame", {
+                LayoutOrder = 3,
+                -- Grip is a bit taller than the footer: the extra part sits in the
+                -- body's bottom padding, so it never covers a control
+                Size = UDim2.new(1, 0, 0, TOUCH and 16 or 10),
+                BackgroundTransparency = 1,
+                Parent = holder,
+            })
+            local grip = MakeGrip(footer)
+            grip.Position = UDim2.new(1, -3, 1, -1)
             grip.ZIndex = 30
+
             local function applyH(h)
                 customH = h
+                -- Move the body between the clip (fit) and the scroller (fixed)
+                body.Parent = h and scroller or clip
+                scroller.Visible = h ~= nil
                 if collapsed then return end
                 if h then
                     clip.AutomaticSize = Enum.AutomaticSize.None
@@ -5795,8 +5814,8 @@ function Library:CreateWindow(opts)
                 settle(true)
                 Window:_set("size/float/" .. title, { width, customH or 0 })
             end)
-            -- Grip only while the body is open
-            local function gripVis() grip.Visible = not collapsed end
+            -- Footer (and grip) only while the body is open
+            local function gripVis() footer.Visible = clip.Visible end
             clip:GetPropertyChangedSignal("Visible"):Connect(gripVis)
             gripVis()
             float.SetSize = function(_, w, h)
@@ -5862,17 +5881,14 @@ function Library:CreateWindow(opts)
             paint()
         end
 
-        closeF.Activated:Connect(function()
-            float:SetVisible(false)
-            if float.OnClose then task.spawn(float.OnClose) end
-        end)
         collapse.Activated:Connect(function() setCollapsed(not collapsed) end)
         if lockB then
             lockB.Activated:Connect(function() setLocked(not locked) end)
         end
-        -- Double-click / double-tap the header to collapse
+        -- Double-click / double-tap the panel name to collapse (buttons don't count)
         local lastTap = 0
-        fHeader.InputBegan:Connect(function(input)
+        textBox.Active = true
+        textBox.InputBegan:Connect(function(input)
             if not IsPress(input) then return end
             local now = os.clock()
             if now - lastTap < 0.3 then
