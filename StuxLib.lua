@@ -3896,6 +3896,50 @@ function Library:CreateWindow(opts)
 
         local list = { Row = row, Cards = {} }
         local order = 0
+
+        -- Command cooldowns: a pressed button goes dark and shows the seconds left.
+        -- o.GetCooldown(cmd) -> seconds left (optional); list:SetCooldown(cmd, secs) also works.
+        local cdEnds = {}
+        local cdButtons = {}
+        local function cdLeft(cmd)
+            local left = (cdEnds[cmd] or 0) - os.clock()
+            if o.GetCooldown then
+                local ok, v = pcall(o.GetCooldown, cmd)
+                if ok and type(v) == "number" and v > left then left = v end
+            end
+            return left
+        end
+        local function paintCd(ref, left)
+            local on = left > 0
+            ref.b.BackgroundColor3 = on and Theme.Black or ref.base
+            ref.b.TextTransparency = on and 0.8 or 0
+            ref.num.Visible = on
+            ref.num.Text = on and tostring(math.ceil(left)) or ""
+            ref.stroke.Transparency = on and 0.6 or 0
+        end
+        function list:SetCooldown(cmd, secs)
+            cdEnds[cmd] = os.clock() + (tonumber(secs) or 0)
+            for _, ref in ipairs(cdButtons) do
+                if ref.cmd == cmd then paintCd(ref, cdLeft(cmd)) end
+            end
+        end
+        local function refreshCds()
+            for i = #cdButtons, 1, -1 do
+                local ref = cdButtons[i]
+                if not ref.b.Parent then
+                    table.remove(cdButtons, i)
+                else
+                    paintCd(ref, cdLeft(ref.cmd))
+                end
+            end
+        end
+        task.spawn(function()
+            while scroll.Parent do
+                if next(cdButtons) and row.Visible then refreshCds() end
+                task.wait(0.2)
+            end
+        end)
+
         local function refreshEmpty()
             empty.Visible = next(list.Cards) == nil
         end
@@ -3961,11 +4005,36 @@ function Library:CreateWindow(opts)
                         Parent = holder,
                     })
                     Corner(b, 8)
-                    Window:_grad(Stroke(b, Color3.new(1, 1, 1), 1), 45)
-                    b.MouseEnter:Connect(function() Tween(b, { BackgroundColor3 = Theme.Hover }, 0.1) end)
-                    b.MouseLeave:Connect(function() Tween(b, { BackgroundColor3 = Theme.Black }, 0.1) end)
+                    local bStroke = Stroke(b, Color3.new(1, 1, 1), 1)
+                    Window:_grad(bStroke, 45)
+                    -- Seconds left on top of the button while its command is on cooldown
+                    local num = Create("TextLabel", {
+                        Size = UDim2.fromScale(1, 1),
+                        BackgroundTransparency = 1,
+                        Text = "",
+                        Visible = false,
+                        TextColor3 = Theme.Text,
+                        Font = FONT_BOLD,
+                        TextSize = 14,
+                        ZIndex = 3,
+                        Parent = b,
+                    })
+                    local ref = { b = b, base = Theme.Black, cmd = c[2], num = num, stroke = bStroke }
+                    table.insert(cdButtons, ref)
+                    b.MouseEnter:Connect(function()
+                        if cdLeft(c[2]) <= 0 then Tween(b, { BackgroundColor3 = Theme.Hover }, 0.1) end
+                    end)
+                    b.MouseLeave:Connect(function()
+                        if cdLeft(c[2]) <= 0 then Tween(b, { BackgroundColor3 = Theme.Black }, 0.1) end
+                    end)
                     b.Activated:Connect(function()
-                        if o.OnCommand then task.spawn(SafeCall, o.OnCommand, plr, c[2]) end
+                        if cdLeft(c[2]) > 0 then return end -- still cooling down
+                        -- Dark right away; the real cooldown replaces this once the command is sent
+                        paintCd(ref, 0.01)
+                        task.spawn(function()
+                            if o.OnCommand then SafeCall(o.OnCommand, plr, c[2]) end
+                            refreshCds()
+                        end)
                     end)
                 end
                 -- Fix the holder width to the real button sizes
