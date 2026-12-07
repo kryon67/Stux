@@ -2231,9 +2231,9 @@ function Library:CreateWindow(opts)
     local vp = Viewport()
     Window._defScale = opts.Scale or (TOUCH and math.clamp(vp.Y / 480, 0.6, 0.85) or 1)
     Window._scale = math.clamp(Window:_get("ui/scale", Window._defScale), MIN_SCALE, MAX_SCALE)
-    -- Panels (floating panels + steal bar) use a fixed scale; their size is
-    -- changed with the corner grip instead of a scale slider
-    Window._panelScale = math.clamp(opts.PanelScale or Window._defScale, MIN_SCALE, MAX_SCALE)
+    -- Panels (floating panels + steal bar) have their own scale (slider in Settings);
+    -- width and height are also changed with the corner grip
+    Window._panelScale = math.clamp(Window:_get("ui/panelscale", opts.PanelScale or Window._defScale), MIN_SCALE, MAX_SCALE)
     -- Transparency (Serty style): 0-100 %, saved in config
     Window._alpha = math.clamp(tonumber(Window:_get("ui/alpha", opts.Transparency or 0)) or 0, 0, 100) / 100
     Window._bgRec = setmetatable({}, { __mode = "k" })
@@ -2848,25 +2848,36 @@ function Library:CreateWindow(opts)
     end
 
     -- Size of the floating panels and the steal bar only
-    -- Scale of a panel (same for all; size is set with the grip)
-    function Window:_panelScaleFor(_)
-        return self._panelScale
+    -- Saved scale of one panel (falls back to the "All" scale)
+    function Window:_panelScaleFor(name)
+        local v = tonumber(self:_get("ui/panelscale/" .. tostring(name), nil))
+        return math.clamp(v or self._panelScale, MIN_SCALE, MAX_SCALE)
     end
 
-    -- Kept for scripts that still call it: scales panels for this session
-    -- only (not saved). Panel size is normally changed with the corner grip.
-    function Window:SetPanelScale(s, _, target)
+    -- target = nil or "All": every panel; otherwise one panel by name
+    -- e.g. Window:SetPanelScale(1.2, false, "Quick Admin")
+    function Window:SetPanelScale(s, silent, target)
         s = math.clamp(math.floor(s * 20 + 0.5) / 20, MIN_SCALE, MAX_SCALE)
         local all = target == nil or target == "All"
-        if all then self._panelScale = s end
+        if all then
+            self._panelScale = s
+            self:_set("ui/panelscale", s)
+        end
         for _, f in ipairs(self.Floats) do
             if all or f.Name == target then
                 f.Scale = s
+                self:_set("ui/panelscale/" .. tostring(f.Name), s)
                 if f.Frame.Visible then
                     Tween(f.UIScale, { Scale = s }, 0.18)
                 else
                     f.UIScale.Scale = s
                 end
+            end
+        end
+        if self._panelScaleSlider and not silent then
+            local shown = self._panelTarget or "All"
+            if all or shown == target then
+                self._panelScaleSlider:Set(s, true)
             end
         end
     end
@@ -6462,6 +6473,37 @@ function Library:CreateWindow(opts)
             Flag = "ui/scale",
             Callback = function(v) self:SetScale(v, true) end,
         })
+
+        -- Panels Scale: pick "All" or one panel, then move the slider.
+        -- Each panel keeps its own saved size.
+        local panelNames = { "All" }
+        for _, f in ipairs(self.Floats) do
+            if f.Name then table.insert(panelNames, f.Name) end
+        end
+        self._panelTarget = "All"
+        local panelSel = g:CreateSelector({
+            Name = "Panel",
+            Options = panelNames,
+            Default = "All",
+            Flag = "ui/paneltarget",
+            Callback = function(name)
+                self._panelTarget = name
+                if self._panelScaleSlider then
+                    local v = name == "All" and self._panelScale or self:_panelScaleFor(name)
+                    self._panelScaleSlider:Set(v, true)
+                end
+            end,
+        })
+        self._panelScaleSlider = g:CreateSlider({
+            Name = "Panels Scale",
+            Min = MIN_SCALE, Max = MAX_SCALE, Increment = 0.05,
+            Default = self._panelScale,
+            Flag = "ui/panelscale/_slider",
+            Callback = function(v) self:SetPanelScale(v, true, self._panelTarget) end,
+        })
+        -- Always start on "All"
+        panelSel:Set("All", true)
+        self._panelScaleSlider:Set(self._panelScale, true)
 
         self._transpSlider = g:CreateSlider({
             Name = "Transparency",
