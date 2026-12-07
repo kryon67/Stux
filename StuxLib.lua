@@ -6680,7 +6680,27 @@ function Library:CreateWindow(opts)
     end
 
     Window:SetVisible(true)
+
+    -- Let other scripts reach the open window (e.g. run after the hub):
+    --   local Window = getgenv().StuxWindow   (also Library.Window / getgenv().Window)
+    Library.Window = Window
+    env.StuxWindow = Window
+    env.Window = Window
     return Window
+end
+
+-- Shortcuts that use the open window, so a script run after the hub can call
+-- Library:CreateFloat(...) / Library:CreateTab(...) directly
+function Library:CreateFloat(...)
+    local w = self.Window or ((getgenv and getgenv()) or _G).StuxWindow
+    assert(w, "StuxLib: create a window first (Library:CreateWindow)")
+    return w:CreateFloat(...)
+end
+
+function Library:CreateTab(...)
+    local w = self.Window or ((getgenv and getgenv()) or _G).StuxWindow
+    assert(w, "StuxLib: create a window first (Library:CreateWindow)")
+    return w:CreateTab(...)
 end
 
 return Library
