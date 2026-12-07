@@ -457,6 +457,11 @@ local function descendantCount(inst)
 	return ok and n or 0
 end
 
+local function isOwn(g)
+	local ok, order = pcall(function() return g.DisplayOrder end)
+	return ok and order >= 2000000
+end
+
 local scanOpt = { core = true, starter = true }
 local function scanGuis()
 	local found, seen = {}, {}
@@ -466,7 +471,7 @@ local function scanGuis()
 		if not ok then return end
 		for _, g in ipairs(kids) do
 			local okc, isLayer = pcall(function() return g:IsA("LayerCollector") end)
-			if okc and isLayer and not seen[g] and not ignored[g] then
+			if okc and isLayer and not seen[g] and not ignored[g] and not isOwn(g) then
 				seen[g] = true
 				found[#found + 1] = { gui = g, name = g.Name, class = g.ClassName, source = label, count = descendantCount(g) }
 			end
@@ -1141,7 +1146,7 @@ local function watch(root, label, gate)
 	root.ChildAdded:Connect(function(g)
 		if ignored[g] or (gate and not gate()) then return end
 		local ok, isLayer = pcall(function() return g:IsA("LayerCollector") end)
-		if ok and isLayer then
+		if ok and isLayer and not isOwn(g) then
 			pendingNew[#pendingNew + 1] = { gui = g, source = label }
 			flushNew()
 		end
