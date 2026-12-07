@@ -677,6 +677,21 @@ local tglHighlight = sGroup:CreateToggle({
 	end,
 })
 
+-- Search state (filters the GUI list)
+local query = ""
+local shown = {}
+local searchToken = 0
+local applyFilter
+
+local searchBox = listGroup:CreateTextbox({
+	Name = "Search", Placeholder = "name, class, text...", Flag = "set/search",
+	Callback = function() end,
+})
+local tglDeep = listGroup:CreateToggle({
+	Name = "Deep Search (inside GUIs)", Default = false, Flag = "set/deep", NoKeybind = true,
+	Callback = function() if applyFilter then applyFilter() end end,
+})
+
 -- GUI list (cards with the same stroke look as the hub player cards)
 local listRow = listGroup:_row(190)
 listRow.BackgroundTransparency = 0.7
@@ -713,8 +728,9 @@ local cards = {}
 local function renderList()
 	for _, c in ipairs(cards) do c:Destroy() end
 	table.clear(cards)
-	emptyLabel.Visible = #guis == 0
-	for i, g in ipairs(guis) do
+	emptyLabel.Visible = #shown == 0
+	emptyLabel.Text = #guis == 0 and "No GUIs found" or "No matches"
+	for i, g in ipairs(shown) do
 		local isSel = selected and selected.gui == g.gui
 		local card = Instance.new("TextButton")
 		card.LayoutOrder = i
@@ -759,7 +775,7 @@ local function renderList()
 		sub.Position = UDim2.new(0, x, 0.5, 1)
 		sub.Size = UDim2.new(0.62, -x, 0.5, -4)
 		sub.BackgroundTransparency = 1
-		sub.Text = g.class .. "  -  " .. g.source
+		sub.Text = g.class .. "  -  " .. g.source .. (g.hits and ("  -  " .. g.hits .. " match" .. (g.hits == 1 and "" or "es")) or "")
 		sub.TextColor3 = Theme.TextDim
 		sub.Font = Enum.Font.Gotham
 		sub.TextSize = 10
@@ -788,10 +804,68 @@ local function renderList()
 	end
 end
 
+local function matches(g, q)
+	if g.name:lower():find(q, 1, true) or g.class:lower():find(q, 1, true) or g.source:lower():find(q, 1, true) then
+		return true
+	end
+	return false
+end
+
+applyFilter = function()
+	query = searchBox:Get():lower():gsub("^%s+", ""):gsub("%s+$", "")
+	searchToken += 1
+	local token = searchToken
+	table.clear(shown)
+	if query == "" then
+		for _, g in ipairs(guis) do g.hits = nil shown[#shown + 1] = g end
+		renderList()
+		return
+	end
+	if not tglDeep:Get() then
+		for _, g in ipairs(guis) do
+			g.hits = nil
+			if matches(g, query) then shown[#shown + 1] = g end
+		end
+		renderList()
+		return
+	end
+	task.spawn(function()
+		local nextYield = os.clock() + 0.01
+		for _, g in ipairs(guis) do
+			if token ~= searchToken then return end
+			local hits = 0
+			local okD, desc = pcall(function() return g.gui:GetDescendants() end)
+			if okD then
+				for _, d in ipairs(desc) do
+					local hit = d.Name:lower():find(query, 1, true) or d.ClassName:lower():find(query, 1, true)
+					if not hit then
+						local okT, t = pcall(function() return d.Text end)
+						if okT and type(t) == "string" and t:lower():find(query, 1, true) then hit = true end
+					end
+					if hit then hits += 1 end
+					if os.clock() > nextYield then
+						task.wait()
+						nextYield = os.clock() + 0.01
+						if token ~= searchToken then return end
+					end
+				end
+			end
+			g.hits = hits > 0 and hits or nil
+			if matches(g, query) or hits > 0 then shown[#shown + 1] = g end
+		end
+		if token == searchToken then
+			renderList()
+			setStatus(string.format("%d of %d GUIs match", #shown, #guis))
+		end
+	end)
+end
+
+searchBox.Box:GetPropertyChangedSignal("Text"):Connect(function() applyFilter() end)
+
 local function rescan()
 	guis = scanGuis()
 	if selected and not selected.gui.Parent then selected = nil clearHighlight() end
-	renderList()
+	applyFilter()
 	setStatus(string.format("%d GUI%s found", #guis, #guis == 1 and "" or "s"))
 end
 
@@ -830,6 +904,16 @@ listGroup:CreateButton({
 	end,
 })
 
+local function currentOpt()
+	return {
+		attributes = tglAttr:Get(),
+		nonGui = tglNonGui:Get(),
+		comments = tglComments:Get(),
+		minify = tglMinify:Get(),
+		mount = selMount:Get(),
+	}
+end
+
 -- Build the script for the current selection
 local busy = false
 local function build()
@@ -839,13 +923,7 @@ local function build()
 	end
 	if busy then return nil end
 	busy = true
-	local opt = {
-		attributes = tglAttr:Get(),
-		nonGui = tglNonGui:Get(),
-		comments = tglComments:Get(),
-		minify = tglMinify:Get(),
-		mount = selMount:Get(),
-	}
+	local opt = currentOpt()
 	local ok, code, stats = pcall(generate, selected.gui, opt, function(phase, a, b)
 		setStatus(b > 0 and string.format("%s %d / %d", phase, a, b) or string.format("%s %d", phase, a))
 	end)
@@ -893,6 +971,188 @@ actions:CreateButton({
 		end)
 	end,
 })
+
+-- Extract All: every GUI in the (filtered) list
+local allGroup = Main:CreateGroup("Extract All")
+
+local function buildAll()
+	if busy then return nil end
+	local targets = {}
+	for _, g in ipairs(shown) do
+		if g.gui.Parent then targets[#targets + 1] = g end
+	end
+	if #targets == 0 then
+		notify("Extract All", "No GUIs to extract.", "warning")
+		return nil
+	end
+	busy = true
+	local opt = currentOpt()
+	local parts, totalItems, totalBytes, fails = {}, 0, 0, 0
+	for i, g in ipairs(targets) do
+		setStatus(string.format("Extracting %d / %d: %s", i, #targets, g.name))
+		local ok, code, stats = pcall(generate, g.gui, opt)
+		if ok then
+			parts[#parts + 1] = { name = g.name, class = g.class, code = code }
+			totalItems += stats.instances
+			totalBytes += stats.bytes
+		else
+			fails += 1
+		end
+		task.wait()
+	end
+	busy = false
+	setStatus(string.format("%d GUI%s extracted, %d items, %.1f KB%s", #parts, #parts == 1 and "" or "s", totalItems, totalBytes / 1024,
+		fails > 0 and (", " .. fails .. " failed") or ""))
+	return parts, opt
+end
+
+local function joinParts(parts, opt)
+	local out = {}
+	local comments = opt.comments and not opt.minify
+	if comments then
+		out[#out + 1] = string.format("--[[\n    %d GUIs grabbed with Stux GUI Grabber on %s\n    Each block returns its GUI; the script returns them all in a table\n]]", #parts, os.date("%Y-%m-%d %H:%M:%S"))
+	end
+	out[#out + 1] = "local __all = {}"
+	for i, part in ipairs(parts) do
+		if comments then out[#out + 1] = string.format("-- [%d/%d] %s (%s)", i, #parts, part.name, part.class) end
+		out[#out + 1] = "__all[#__all + 1] = (function()"
+		out[#out + 1] = part.code
+		out[#out + 1] = "end)()"
+	end
+	out[#out + 1] = "return __all"
+	return table.concat(out, "\n")
+end
+
+allGroup:CreateButton({
+	Name = "Copy All", Icon = "copy", NoKeybind = true,
+	Callback = function()
+		if not setclipboard_ then return notify("Not supported", "Your executor has no setclipboard. Use Save All.", "warning") end
+		task.spawn(function()
+			local parts, opt = buildAll()
+			if not parts or #parts == 0 then return end
+			local code = joinParts(parts, opt)
+			if pcall(setclipboard_, code) then
+				notify("Copied", string.format("%d GUIs copied (%.1f KB)", #parts, #code / 1024), "success")
+			else
+				notify("Copy failed", "setclipboard threw an error.", "error")
+			end
+		end)
+	end,
+})
+allGroup:CreateButton({
+	Name = "Save All In One File", Icon = "save", NoKeybind = true,
+	Callback = function()
+		if not writefile then return notify("Not supported", "Your executor has no writefile. Use Copy All.", "warning") end
+		task.spawn(function()
+			local parts, opt = buildAll()
+			if not parts or #parts == 0 then return end
+			ensureFolder()
+			local path = string.format("%s/All_%s.%s", OUT_FILES, os.date("%Y%m%d_%H%M%S"), selExt:Get())
+			local ok, err = pcall(writefile, path, joinParts(parts, opt))
+			if ok then
+				notify("Saved", string.format("%d GUIs in %s", #parts, path), "success")
+				setStatus("Saved: " .. path)
+			else
+				notify("Save failed", tostring(err), "error")
+			end
+		end)
+	end,
+})
+allGroup:CreateButton({
+	Name = "Save All As Separate Files", Icon = "folder", NoKeybind = true,
+	Callback = function()
+		if not (writefile and makefolder_ and isfolder_) then
+			return notify("Not supported", "Your executor has no file functions. Use Copy All.", "warning")
+		end
+		task.spawn(function()
+			local parts = buildAll()
+			if not parts or #parts == 0 then return end
+			ensureFolder()
+			local dir = string.format("%s/Batch_%s", OUT_FILES, os.date("%Y%m%d_%H%M%S"))
+			pcall(makefolder_, dir)
+			local saved = 0
+			for i, part in ipairs(parts) do
+				local path = string.format("%s/%02d_%s.%s", dir, i, safeName(part.name), selExt:Get())
+				if pcall(writefile, path, part.code) then saved += 1 end
+			end
+			notify("Saved", string.format("%d of %d files in %s", saved, #parts, dir), saved > 0 and "success" or "error")
+			setStatus(string.format("Saved %d files: %s", saved, dir))
+		end)
+	end,
+})
+
+-- New GUI detector
+local notifyNew = scanGroup:CreateToggle({
+	Name = "Notify New GUIs", Default = true, Flag = "scan/notifynew", NoKeybind = true,
+})
+
+local function usesOf(gui)
+	local okD, desc = pcall(function() return gui:GetDescendants() end)
+	if not okD then return "unreadable" end
+	local counts, scripts = {}, 0
+	for _, d in ipairs(desc) do
+		local c = d.ClassName
+		if d:IsA("LuaSourceContainer") then
+			scripts += 1
+		else
+			counts[c] = (counts[c] or 0) + 1
+		end
+	end
+	local list = {}
+	for c, n in pairs(counts) do list[#list + 1] = { c = c, n = n } end
+	table.sort(list, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.c < b.c end)
+	local parts = {}
+	for i = 1, math.min(4, #list) do parts[#parts + 1] = list[i].c .. " x" .. list[i].n end
+	if scripts > 0 then parts[#parts + 1] = "Scripts x" .. scripts end
+	if #parts == 0 then return "empty" end
+	return table.concat(parts, ", ")
+end
+
+local pendingNew, flushing = {}, false
+local function flushNew()
+	if flushing then return end
+	flushing = true
+	task.delay(0.7, function()
+		flushing = false
+		local batch = pendingNew
+		pendingNew = {}
+		local alive = {}
+		for _, e in ipairs(batch) do
+			if e.gui.Parent then alive[#alive + 1] = e end
+		end
+		if #alive == 0 then return end
+		rescan()
+		if not notifyNew:Get() then return end
+		if #alive <= 4 then
+			for _, e in ipairs(alive) do
+				local n = descendantCount(e.gui)
+				notify("New GUI: " .. e.gui.Name, string.format("%s in %s, %d items\nUses: %s", e.gui.ClassName, e.source, n, usesOf(e.gui)), "info")
+			end
+		else
+			local names = {}
+			for i = 1, math.min(5, #alive) do names[#names + 1] = alive[i].gui.Name end
+			notify("New GUIs: " .. #alive, table.concat(names, ", ") .. (#alive > 5 and ", ..." or ""), "info")
+		end
+	end)
+end
+
+local function watch(root, label, gate)
+	if not root then return end
+	root.ChildAdded:Connect(function(g)
+		if ignored[g] or (gate and not gate()) then return end
+		local ok, isLayer = pcall(function() return g:IsA("LayerCollector") end)
+		if ok and isLayer then
+			pendingNew[#pendingNew + 1] = { gui = g, source = label }
+			flushNew()
+		end
+	end)
+	root.ChildRemoved:Connect(function(g)
+		if g:IsA("LayerCollector") then task.defer(function() if flushing == false then rescan() end end) end
+	end)
+end
+watch(PlayerGui, "PlayerGui")
+watch(CoreGui, "CoreGui", function() return scanOpt.core end)
+if gethui_ then pcall(function() watch(gethui_(), "Hidden", function() return scanOpt.core end) end) end
 
 -- Scan settings
 scanGroup:CreateToggle({
