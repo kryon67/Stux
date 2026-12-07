@@ -1045,26 +1045,7 @@ allGroup:CreateButton({
 	end,
 })
 allGroup:CreateButton({
-	Name = "Save All In One File", Icon = "save", NoKeybind = true,
-	Callback = function()
-		if not writefile then return notify("Not supported", "Your executor has no writefile. Use Copy All.", "warning") end
-		task.spawn(function()
-			local parts, opt = buildAll()
-			if not parts or #parts == 0 then return end
-			ensureFolder()
-			local path = string.format("%s/All_%s.%s", OUT_FILES, os.date("%Y%m%d_%H%M%S"), selExt:Get())
-			local ok, err = pcall(writefile, path, joinParts(parts, opt))
-			if ok then
-				notify("Saved", string.format("%d GUIs in %s", #parts, path), "success")
-				setStatus("Saved: " .. path)
-			else
-				notify("Save failed", tostring(err), "error")
-			end
-		end)
-	end,
-})
-allGroup:CreateButton({
-	Name = "Save All As Separate Files", Icon = "folder", NoKeybind = true,
+	Name = "Save All (Separate Files)", Icon = "folder", NoKeybind = true,
 	Callback = function()
 		if not (writefile and makefolder_ and isfolder_) then
 			return notify("Not supported", "Your executor has no file functions. Use Copy All.", "warning")
@@ -1082,6 +1063,25 @@ allGroup:CreateButton({
 			end
 			notify("Saved", string.format("%d of %d files in %s", saved, #parts, dir), saved > 0 and "success" or "error")
 			setStatus(string.format("Saved %d files: %s", saved, dir))
+		end)
+	end,
+})
+allGroup:CreateButton({
+	Name = "Save All (One File)", Icon = "save", NoKeybind = true,
+	Callback = function()
+		if not writefile then return notify("Not supported", "Your executor has no writefile. Use Copy All.", "warning") end
+		task.spawn(function()
+			local parts, opt = buildAll()
+			if not parts or #parts == 0 then return end
+			ensureFolder()
+			local path = string.format("%s/All_%s.%s", OUT_FILES, os.date("%Y%m%d_%H%M%S"), selExt:Get())
+			local ok, err = pcall(writefile, path, joinParts(parts, opt))
+			if ok then
+				notify("Saved", string.format("%d GUIs in %s", #parts, path), "success")
+				setStatus("Saved: " .. path)
+			else
+				notify("Save failed", tostring(err), "error")
+			end
 		end)
 	end,
 })
