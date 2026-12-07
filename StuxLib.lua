@@ -2082,6 +2082,7 @@ end
 ---------------------------------------------------------------------
 local Library = {}
 Library.Icons = Icons
+Library.GetIcon = GetIcon -- Library.GetIcon("check") -> asset id string
 Library.Theme = Theme
 Library.Presets = PRESETS
 
