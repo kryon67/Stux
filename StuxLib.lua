@@ -2020,68 +2020,29 @@ Library.GetIcon = GetIcon -- Library.GetIcon("check") -> asset id string
 Library.Theme = Theme
 Library.Presets = PRESETS
 
--- Planet logo: a sphere + ring + small moon inside a ViewportFrame.
--- Falls back to a gradient dot when ViewportFrame parts are not available.
+-- Logo: a rounded gradient tile with an "S" monogram (no planet).
 local function MakePlanet(parent, size)
     local holder = Create("Frame", {
-        Name = "Planet",
+        Name = "Logo",
         BackgroundTransparency = 1,
         Size = UDim2.fromOffset(size, size),
         Parent = parent,
     })
     local api = { Holder = holder }
-    local ok = pcall(function()
-        local vp = Create("ViewportFrame", {
-            BackgroundTransparency = 1,
-            Size = UDim2.fromScale(1, 1),
-            Ambient = Color3.fromRGB(130, 130, 150),
-            LightColor = Color3.new(1, 1, 1),
-            LightDirection = Vector3.new(-1, -0.7, -0.9),
-            Parent = holder,
-        })
-        local cam = Create("Camera", { FieldOfView = 38, Parent = vp })
-        cam.CFrame = CFrame.lookAt(Vector3.new(0, 1.3, 5.6), Vector3.new(0, 0, 0))
-        vp.CurrentCamera = cam
-        local planet = Create("Part", {
-            Shape = Enum.PartType.Ball, Size = Vector3.new(2, 2, 2), Anchored = true,
-            Material = Enum.Material.SmoothPlastic, CanCollide = false, Parent = vp,
-        })
-        local ring = Create("Part", {
-            Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.05, 3.6, 3.6), Anchored = true,
-            Material = Enum.Material.SmoothPlastic, Transparency = 0.12, CanCollide = false, Parent = vp,
-        })
-        local moon = Create("Part", {
-            Shape = Enum.PartType.Ball, Size = Vector3.new(0.4, 0.4, 0.4), Anchored = true,
-            Material = Enum.Material.SmoothPlastic, CanCollide = false, Parent = vp,
-        })
-        local t = 0
-        function api.Recolor()
-            planet.Color = Theme.Accent:Lerp(Theme.Accent2, 0.3)
-            ring.Color = Theme.Accent2:Lerp(Color3.new(1, 1, 1), 0.3)
-            moon.Color = Color3.new(1, 1, 1):Lerp(Theme.Accent, 0.25)
-        end
-        function api.Step(dt)
-            t += dt
-            ring.CFrame = CFrame.Angles(0, 0, math.rad(-16 + math.sin(t * 0.8) * 4))
-                * CFrame.Angles(math.rad(28), 0, 0) * CFrame.Angles(0, 0, math.rad(90))
-            moon.Position = Vector3.new(math.cos(t * 1.3) * 2.15, math.sin(t * 1.3) * 0.5, math.sin(t * 1.3) * 2.15)
-            planet.CFrame = CFrame.Angles(0, t * 0.4, 0)
-        end
-        api.Recolor()
-        api.Step(0)
-    end)
-    if not ok then
-        holder:ClearAllChildren()
-        local dot = Create("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-            Size = UDim2.fromScale(0.7, 0.7), BackgroundColor3 = Color3.new(1, 1, 1),
-            BorderSizePixel = 0, Parent = holder,
-        })
-        Corner(dot, UDim.new(1, 0))
-        api.Gradient = Create("UIGradient", { Color = AccentSeq(false), Rotation = 45, Parent = dot })
-        function api.Recolor() api.Gradient.Color = AccentSeq(false) end
-        function api.Step() end
-    end
+    local tile = Create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromScale(0.86, 0.86), BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0, Parent = holder,
+    })
+    Corner(tile, 9)
+    local grad = Create("UIGradient", { Color = AccentSeq(false), Rotation = 45, Parent = tile })
+    Create("TextLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "S",
+        TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBlack,
+        TextSize = math.floor(size * 0.55), Parent = tile,
+    })
+    function api.Recolor() grad.Color = AccentSeq(false) end
+    function api.Step() end
     return api
 end
 
