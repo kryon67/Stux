@@ -2208,7 +2208,10 @@ function Library:CreateWindow(opts)
         if type(c1) == "table" and #c1 == 3 then Theme.Accent = Color3.fromRGB(c1[1], c1[2], c1[3]) Window._accentName = "Custom" end
         if type(c2) == "table" and #c2 == 3 then Theme.Accent2 = Color3.fromRGB(c2[1], c2[2], c2[3]) Window._accentName = "Custom" end
         local k = Window:_get("ui/togglekey", false)
-        if type(k) == "string" and Enum.KeyCode[k] then Window.ToggleKey = Enum.KeyCode[k] end
+        if type(k) == "string" and k ~= "" then
+            local okK, kc = pcall(function() return Enum.KeyCode[k] end)
+            if okK and kc then Window.ToggleKey = kc end
+        end
         local a = Window:_get("ui/alpha", nil)
         if type(a) ~= "number" then a = tonumber(opts.Transparency) or 0 end
         Window._alpha = math.clamp(a / 100, 0, 0.9)
