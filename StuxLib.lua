@@ -8,6 +8,10 @@
       ripple + hover effects, config saving, resize grip, scale, theme presets,
       settings tab and a round open button for mobile.
     Themes: Stux, Zelqyn, Soul, Jupiter, Serty (+ Custom)
+      - applied live to every element and saved on every change (own *_Theme.json file);
+        the saved theme is only the starting one, a corrupt file falls back to the default
+    Floating panels: Main glass style (dark base, rotating accent border, header fill,
+      light sweep, accent line) with open / close / minimize / hover / press animations
     Show / hide the window: RightControl (changeable in Settings)
 ]]
 
@@ -2207,25 +2211,110 @@ function Library:CreateWindow(opts)
         end
     end
 
-    -- Saved theme (preset name or custom RGB)
-    do
-        local function validRGB(t)
-            return type(t) == "table" and tonumber(t[1]) and tonumber(t[2]) and tonumber(t[3])
+    -----------------------------------------------------------------
+    -- Theme storage
+    -- The theme lives in its own small file and is written on every change.
+    -- What is saved is only the STARTING theme: picking another one in the
+    -- Settings tab (or calling SetTheme / SetAccentColors) applies right away
+    -- and overwrites it. A missing or corrupt file falls back to the default.
+    -----------------------------------------------------------------
+    local THEME_FILE = (tostring(Window.ConfigFile):gsub("%.json$", "")) .. "_Theme.json"
+
+    local function validRGB(t)
+        return type(t) == "table" and tonumber(t[1]) ~= nil and tonumber(t[2]) ~= nil and tonumber(t[3]) ~= nil
+    end
+    local function toColor(t)
+        return Color3.fromRGB(
+            math.clamp(tonumber(t[1]) or 0, 0, 255),
+            math.clamp(tonumber(t[2]) or 0, 0, 255),
+            math.clamp(tonumber(t[3]) or 0, 0, 255)
+        )
+    end
+    local function rgbOf(c)
+        return { math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255) }
+    end
+
+    -- Valid { name, c1, c2 } from the theme file, or nil (missing / corrupt)
+    local function readThemeFile()
+        if not (readfile and isfile) then return nil end
+        local ok, data = pcall(function()
+            if not isfile(THEME_FILE) then return nil end
+            return HttpService:JSONDecode(readfile(THEME_FILE))
+        end)
+        if not ok or type(data) ~= "table" or type(data.name) ~= "string" then return nil end
+        if data.name == "Custom" then
+            if validRGB(data.c1) and validRGB(data.c2) then return data end
+            return nil
         end
-        local function toColor(t)
-            return Color3.fromRGB(math.clamp(t[1], 0, 255), math.clamp(t[2], 0, 255), math.clamp(t[3], 0, 255))
-        end
-        local name = Window:_get("ui/accent", opts.Theme or "Stux")
-        local rgb1 = Window:_get("ui/accentRGB", nil)
-        local rgb2 = Window:_get("ui/accent2RGB", nil)
-        if name == "Custom" and validRGB(rgb1) and validRGB(rgb2) then
-            Window._accentName = "Custom"
-            Theme.Accent, Theme.Accent2 = toColor(rgb1), toColor(rgb2)
+        if PRESETS[data.name] then return data end
+        return nil
+    end
+
+    function Window:_writeThemeFile()
+        if not writefile then return end
+        pcall(function()
+            writefile(THEME_FILE, HttpService:JSONEncode({
+                name = self._accentName,
+                c1 = rgbOf(Theme.Accent),
+                c2 = rgbOf(Theme.Accent2),
+            }))
+        end)
+    end
+
+    -- now = true writes at once (preset change); otherwise a short trailing
+    -- write so dragging a color picker does not hit the disk every frame
+    function Window:_saveTheme(now)
+        self:_set("ui/accent", self._accentName)
+        if self._accentName == "Custom" then
+            self:_set("ui/accentRGB", rgbOf(Theme.Accent))
+            self:_set("ui/accent2RGB", rgbOf(Theme.Accent2))
         else
-            if not PRESETS[name] then name = "Stux" end
-            Window._accentName = name
+            self:_set("ui/accentRGB", false)
+            self:_set("ui/accent2RGB", false)
+        end
+        if now then
+            self._themeQueued = false
+            self:_writeThemeFile()
+            return
+        end
+        if self._themeQueued then return end
+        self._themeQueued = true
+        task.delay(0.2, function()
+            if not self._themeQueued then return end
+            self._themeQueued = false
+            self:_writeThemeFile()
+        end)
+    end
+    table.insert(Window._destroyHooks, function()
+        Window:_writeThemeFile()
+        Window:_flush()
+    end)
+
+    -- Starting theme: theme file > old config keys > opts.Theme > "Stux"
+    do
+        local default = (opts.Theme and PRESETS[opts.Theme]) and opts.Theme or "Stux"
+        local name, c1, c2 = default, nil, nil
+        local data = readThemeFile()
+        if data then
+            name = data.name
+            if name == "Custom" then c1, c2 = toColor(data.c1), toColor(data.c2) end
+        else
+            -- Older config files kept the theme under ui/accent
+            local oldName = Window._saved["ui/accent"]
+            local r1, r2 = Window._saved["ui/accentRGB"], Window._saved["ui/accent2RGB"]
+            if oldName == "Custom" and validRGB(r1) and validRGB(r2) then
+                name, c1, c2 = "Custom", toColor(r1), toColor(r2)
+            elseif type(oldName) == "string" and PRESETS[oldName] then
+                name = oldName
+            end
+        end
+        if name == "Custom" then
+            Theme.Accent, Theme.Accent2 = c1, c2
+        else
             Theme.Accent, Theme.Accent2 = PRESETS[name][1], PRESETS[name][2]
         end
+        Window._accentName = name
+        Window.Flags["ui/accent"] = name
     end
 
     -- Scale + size
@@ -2403,7 +2492,7 @@ function Library:CreateWindow(opts)
                 else
                     if r.inRoot == nil then r.inRoot = ref:IsDescendantOf(Root) end
                     -- Skip work for hidden window parts
-                    if Window._visible or not r.inRoot then
+                    if (Window._visible or not r.inRoot) and (not r.gate or r.gate()) then
                         if r.kind == "rot" then
                             r.g.Rotation = (r.r0 + t * r.spd) % 360
                         elseif r.kind == "slide" then
@@ -3672,31 +3761,96 @@ function Library:CreateWindow(opts)
         for _, fn in ipairs(Window._hooks) do pcall(fn) end
     end
 
-    function Window:SetTheme(name)
-        local p = PRESETS[name]
-        if not p then return end
-        self._accentName = name
-        Theme.Accent, Theme.Accent2 = p[1], p[2]
-        self:_set("ui/accent", name)
-        self:_set("ui/accentRGB", false)
-        self:_set("ui/accent2RGB", false)
-        RunHooks()
-        -- Keep the Settings tab (selector + pickers) in sync
-        if self._syncThemeUI then pcall(self._syncThemeUI) end
+    -- Live recolor: any element still holding the OLD accent colors (set once
+    -- at build time, not tied to a hook) is moved to the new ones. Gradients
+    -- are remapped key by key. Set the attribute "NoTheme" on an instance to
+    -- keep it out of this.
+    local function colorNear(a, b)
+        return math.abs(a.R - b.R) < 0.004 and math.abs(a.G - b.G) < 0.004 and math.abs(a.B - b.B) < 0.004
+    end
+    local function RecolorTree(oldA, oldA2, newA, newA2)
+        local function swap(c)
+            if colorNear(c, oldA) then return newA end
+            if colorNear(c, oldA2) then return newA2 end
+            return nil
+        end
+        local n = 0
+        for _, d in ipairs(Gui:GetDescendants()) do
+            n += 1
+            if n % 400 == 0 then task.wait() end
+            if d.Parent and not d:GetAttribute("NoTheme") then
+                if d:IsA("GuiObject") then
+                    local c = swap(d.BackgroundColor3)
+                    if c then d.BackgroundColor3 = c end
+                    if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+                        local t = swap(d.TextColor3)
+                        if t then d.TextColor3 = t end
+                    elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then
+                        local i = swap(d.ImageColor3)
+                        if i then d.ImageColor3 = i end
+                    elseif d:IsA("ScrollingFrame") then
+                        local sb = swap(d.ScrollBarImageColor3)
+                        if sb then d.ScrollBarImageColor3 = sb end
+                    end
+                elseif d:IsA("UIStroke") then
+                    local c = swap(d.Color)
+                    if c then d.Color = c end
+                elseif d:IsA("UIGradient") then
+                    local keys, changed = {}, false
+                    for _, kp in ipairs(d.Color.Keypoints) do
+                        local c = swap(kp.Value)
+                        if c then changed = true end
+                        keys[#keys + 1] = ColorSequenceKeypoint.new(kp.Time, c or kp.Value)
+                    end
+                    if changed then d.Color = ColorSequence.new(keys) end
+                end
+            end
+        end
     end
 
-    local function rgbOf(c)
-        return { math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255) }
+    -- Single entry point for every theme change (Settings tab, SetTheme,
+    -- SetAccentColors). Applies to the whole UI right now, then saves.
+    -- name = preset name or "Custom"; fromUI = the change came from the
+    -- Settings controls, so they already show it.
+    function Window:_applyTheme(name, c1, c2, fromUI)
+        local oldA, oldA2 = Theme.Accent, Theme.Accent2
+        if name == "Custom" then
+            Theme.Accent = c1 or Theme.Accent
+            Theme.Accent2 = c2 or Theme.Accent2
+        else
+            local p = PRESETS[name]
+            if not p then return false end
+            Theme.Accent, Theme.Accent2 = p[1], p[2]
+        end
+        self._accentName = name
+        self._themeRev = (self._themeRev or 0) + 1
+        local rev = self._themeRev
+
+        RunHooks()
+        task.spawn(RecolorTree, oldA, oldA2, Theme.Accent, Theme.Accent2)
+        -- Second pass: tweens that were still running toward the old colors
+        task.delay(0.45, function()
+            if self._themeRev == rev and self.Gui and self.Gui.Parent then
+                RecolorTree(oldA, oldA2, Theme.Accent, Theme.Accent2)
+            end
+        end)
+
+        self:_saveTheme(name ~= "Custom" or not fromUI)
+        if not fromUI and self._syncThemeUI then pcall(self._syncThemeUI) end
+        return true
+    end
+
+    function Window:SetTheme(name)
+        if not PRESETS[name] then return false end
+        return self:_applyTheme(name, nil, nil, false)
     end
 
     function Window:SetAccentColors(c1, c2)
-        Theme.Accent = c1 or Theme.Accent
-        Theme.Accent2 = c2 or Theme.Accent2
-        self._accentName = "Custom"
-        self:_set("ui/accent", "Custom")
-        self:_set("ui/accentRGB", rgbOf(Theme.Accent))
-        self:_set("ui/accent2RGB", rgbOf(Theme.Accent2))
-        RunHooks()
+        return self:_applyTheme("Custom", c1, c2, false)
+    end
+
+    function Window:GetTheme()
+        return self._accentName, Theme.Accent, Theme.Accent2
     end
 
     function Window:ResetLayout()
@@ -4417,7 +4571,7 @@ function Library:CreateWindow(opts)
             open = v and true or false
             token += 1
             local my = token
-            Tween(arrow, { Rotation = open and 90 or 0 }, 0.2)
+            Tween(arrow, { Rotation = open and 90 or 0 }, 0.3, Enum.EasingStyle.Back)
             wrapper.AutomaticSize = Enum.AutomaticSize.None
             local h = layout.AbsoluteContentSize.Y / math.max(EffScale(wrapper), 0.01)
             if open then
@@ -5415,57 +5569,44 @@ function Library:CreateWindow(opts)
         local locked = self._saved["lock/float/" .. title] == true
         local collapsed = self._saved["min/float/" .. title] == true
 
-        -- Panel tone (o.Accent = Color3 to force one)
+        -- Panel tone (o.Accent = Color3 to force one): used by the badge and lock only,
+        -- the border and the title gradient always follow the theme like Main
         local toneT = PanelToneT(title)
         local function tone()
             return typeof(o.Accent) == "Color3" and o.Accent or Theme.Accent:Lerp(Theme.Accent2, toneT)
         end
-        local CARD_BG = function() return Theme.BgPanel:Lerp(Theme.Black, 0.3) end
 
         -- Stacking: every panel gets its own layer; pressing one brings it to the front
         self._floatZ = (self._floatZ or 2) + 2
         local shadow, setShadow = MakeShadow(FloatRoot, RADIUS)
         shadow.ZIndex = self._floatZ - 1
 
+        -- Same glass body as Main: dark base, very soft vertical falloff and a thin
+        -- accent border that rotates. Clipped so the header fill keeps the round top.
         local frame = Create("Frame", {
             Name = title,
             Position = pos,
             Size = UDim2.fromOffset(width, 0),
             AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundColor3 = CARD_BG(),
+            BackgroundColor3 = Theme.Black,
             BorderSizePixel = 0,
+            ClipsDescendants = true,
             Visible = visible,
             ZIndex = self._floatZ,
             Parent = FloatRoot,
         })
         Corner(frame, RADIUS)
-        local border = Stroke(frame, Theme.Stroke, 1)
-        border.Transparency = 0.15
-        local fscale = Create("UIScale", { Scale = self:_panelScaleFor(title), Parent = frame })
-
-        -- Faint tone wash behind the header + a thin light edge on top (depth)
-        local wash = Create("Frame", {
-            Size = UDim2.new(1, 0, 0, 46),
-            BackgroundColor3 = tone(),
-            BackgroundTransparency = 0.9,
-            BorderSizePixel = 0,
-            Parent = frame,
-        })
-        Corner(wash, RADIUS)
         Create("UIGradient", {
+            Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(214, 220, 224)),
             Rotation = 90,
-            Transparency = NumberSequence.new(0, 1),
-            Parent = wash,
-        })
-        local sheen = Create("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0),
-            Position = UDim2.new(0.5, 0, 0, 1),
-            Size = UDim2.new(1, -RADIUS * 2, 0, 1),
-            BackgroundColor3 = Color3.new(1, 1, 1),
-            BackgroundTransparency = 0.9,
-            BorderSizePixel = 0,
             Parent = frame,
         })
+        local border = Stroke(frame, Color3.new(1, 1, 1), 1.4)
+        border.Transparency = 0.3
+        self:_grad(border, 45)
+        -- The rotating border only runs while the panel is on screen
+        self._anims[#self._anims].gate = function() return visible and frame.Visible end
+        local fscale = Create("UIScale", { Scale = self:_panelScaleFor(title), Parent = frame })
 
         local holder = Create("Frame", {
             Size = UDim2.new(1, 0, 0, 0),
@@ -5475,65 +5616,80 @@ function Library:CreateWindow(opts)
         })
         Create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = holder })
 
-        -- Header
+        -- Header: same pieces as Main (BgPanel fill with round top, light top edge,
+        -- moving light sweep, animated accent line underneath)
         local subtitle = o.Subtitle
         local headerH = (TOUCH and 38 or 34) + (subtitle and 6 or 0)
         local fHeader = Create("Frame", {
+            Name = "Header",
             LayoutOrder = 1,
             Size = UDim2.new(1, 0, 0, headerH),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
+            ClipsDescendants = true,
             Parent = holder,
         })
-
-        -- Icon chip: tinted square with the panel icon (or its first letter)
-        -- Narrow panels get a small tone dot instead of the chip so the title fits
-        local compact = width < 160
-        local CHIP = 0   -- no icon in the panel header (title only)
-        local chip = Create("Frame", {
-            AnchorPoint = Vector2.new(0, 0.5),
-            Position = UDim2.new(0, 8, 0.5, 0),
-            Size = UDim2.fromOffset(CHIP, CHIP),
-            BackgroundColor3 = tone(),
-            BackgroundTransparency = 0.82,
+        -- Open panel: the fill is taller than the header so its bottom corners are
+        -- cut by the clip. Collapsed: it is exactly the header, so all corners round.
+        local hFill = Create("Frame", {
+            Name = "Fill",
+            Size = UDim2.new(1, 0, 0, headerH + (collapsed and 0 or RADIUS)),
+            BackgroundColor3 = Theme.BgPanel,
             BorderSizePixel = 0,
-            Visible = false,
+            ZIndex = 0,
             Parent = fHeader,
         })
-        Corner(chip, compact and 4 or 7)
-        local chipStroke = Stroke(chip, tone(), 1)
-        chipStroke.Transparency = 0.55
-        if compact then
-            chip.BackgroundTransparency = 0
-            chipStroke.Transparency = 1
-        end
-        local chipIcon
-        local iconId = GetIcon(o.Icon)
-        if compact then
-            chipIcon = chip
-        elseif iconId then
-            chipIcon = Create("ImageLabel", {
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.fromOffset(13, 13),
-                BackgroundTransparency = 1,
-                Image = iconId,
-                ImageColor3 = tone(),
-                Parent = chip,
-            })
-        else
-            chipIcon = Create("TextLabel", {
-                Size = UDim2.fromScale(1, 1),
-                BackgroundTransparency = 1,
-                Text = string.upper(string.sub(title, 1, 1)),
-                TextColor3 = tone(),
-                Font = FONT_BOLD,
-                TextSize = 12,
-                Parent = chip,
-            })
-        end
+        Corner(hFill, RADIUS)
+        Create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.new(0.5, 0, 0, 1),
+            Size = UDim2.new(1, -RADIUS * 2, 0, 1),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundTransparency = 0.9,
+            BorderSizePixel = 0,
+            ZIndex = 1,
+            Parent = fHeader,
+        })
+        local scan = Create("Frame", {
+            Size = UDim2.new(0.22, 0, 1, 0),
+            Position = UDim2.new(-0.3, 0, 0, 0),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundTransparency = 0.96,
+            BorderSizePixel = 0,
+            ZIndex = 0,
+            Parent = fHeader,
+        })
+        Create("UIGradient", {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.5, 0),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+            Parent = scan,
+        })
+        local function onScreen() return visible and frame.Visible end
+        table.insert(self._anims, { kind = "scan", inst = scan, gate = onScreen })
 
-        -- Header buttons (right side): collapse, and lock when there is room (no close)
+        -- Pulsing accent pip (same one the Main cards use) in place of an icon
+        local pip = Create("Frame", {
+            AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, 10, 0.5, 0),
+            Size = UDim2.fromOffset(4, 14),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BorderSizePixel = 0,
+            ZIndex = 2,
+            Parent = fHeader,
+        })
+        Corner(pip, UDim.new(1, 0))
+        local pipGrad = self:_grad(pip, 90)
+        if typeof(o.Accent) == "Color3" then
+            pipGrad.Enabled = false
+            pip.BackgroundColor3 = o.Accent
+        end
+        table.insert(self._anims, { kind = "pulse", inst = pip, lo = 0, hi = 0.5, spd = 3, ph = math.random() * 6, gate = onScreen })
+
+        -- Header buttons (right side): collapse, and lock when there is room (no close).
+        -- Hover: icon turns accent and grows, press: it sinks, release: it springs back.
         local bs = TOUCH and 24 or 20
         local function iconButton(icon, xOff, idle)
             idle = idle or function() return Theme.TextDim end
@@ -5548,11 +5704,22 @@ function Library:CreateWindow(opts)
                 ZIndex = 6,
                 Parent = b,
             })
-            b.MouseEnter:Connect(function() Tween(img, { ImageColor3 = Theme.Text }, 0.12) end)
-            b.MouseLeave:Connect(function() Tween(img, { ImageColor3 = idle() }, 0.12) end)
+            b.MouseEnter:Connect(function()
+                Tween(img, { ImageColor3 = Theme.Accent, Size = UDim2.fromOffset(14, 14) }, 0.18, Enum.EasingStyle.Back)
+            end)
+            b.MouseLeave:Connect(function()
+                Tween(img, { ImageColor3 = idle(), Size = UDim2.fromOffset(12, 12) }, 0.15)
+            end)
+            b.MouseButton1Down:Connect(function()
+                Tween(img, { Size = UDim2.fromOffset(9, 9) }, 0.07)
+            end)
+            b.MouseButton1Up:Connect(function()
+                Tween(img, { Size = UDim2.fromOffset(14, 14) }, 0.22, Enum.EasingStyle.Back)
+            end)
             return b, img
         end
         local collapse, chevron = iconButton("chevron-down", -6)
+        chevron.Rotation = collapsed and 90 or 0
         local lockB, lockImg
         local showLock = o.Lock ~= false and width >= 170
         if showLock then
@@ -5561,7 +5728,7 @@ function Library:CreateWindow(opts)
             end)
         end
         local buttonsW = bs * (showLock and 2 or 1) + 10
-        local textX = 12
+        local textX = 22
 
         -- Title (+ optional subtitle) and a small badge pill
         local textBox = Create("Frame", {
@@ -5596,13 +5763,15 @@ function Library:CreateWindow(opts)
             AutomaticSize = Enum.AutomaticSize.X,
             BackgroundTransparency = 1,
             Text = title,
-            TextColor3 = Theme.Text,
+            TextColor3 = Color3.new(1, 1, 1),
             Font = FONT_BOLD,
             TextSize = TOUCH and 13 or 12,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd,
             Parent = titleRow,
         })
+        -- Accent gradient on the title, like the group titles in Main
+        self:_grad(fTitle, 0)
         -- Keep the title from pushing the badge out of the header
         local function fitTitle()
             local k = frame.AbsoluteSize.X > 0 and frame.AbsoluteSize.X / width or 1
@@ -5624,6 +5793,7 @@ function Library:CreateWindow(opts)
         })
         Corner(badge, 7)
         Create("UIPadding", { PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5), Parent = badge })
+        local badgeScale = Create("UIScale", { Scale = 1, Parent = badge })
         local subLbl
         if subtitle then
             subLbl = Create("TextLabel", {
@@ -5644,16 +5814,26 @@ function Library:CreateWindow(opts)
             if not badge.Visible then fitTitle() end
         end)
 
-        -- Divider between header and body (hidden when collapsed)
+        -- Animated accent line under the header (same as Main; fades out when collapsed)
         local line = Create("Frame", {
             AnchorPoint = Vector2.new(0.5, 1),
             Position = UDim2.new(0.5, 0, 1, 0),
-            Size = UDim2.new(1, -20, 0, 1),
-            BackgroundColor3 = Theme.Stroke,
-            BackgroundTransparency = collapsed and 1 or 0.35,
+            Size = UDim2.new(1, -28, 0, 1),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundTransparency = collapsed and 1 or 0,
             BorderSizePixel = 0,
+            ZIndex = 3,
             Parent = fHeader,
         })
+        Corner(line, 1)
+        local lineGrad = self:_grad(line, 0)
+        lineGrad.Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.2, 0.25),
+            NumberSequenceKeypoint.new(0.8, 0.25),
+            NumberSequenceKeypoint.new(1, 1),
+        })
+        table.insert(self._anims, { kind = "slide", g = lineGrad, spd = 1.5, gate = onScreen })
 
         -- Body inside a clip frame so collapse can animate its height.
         -- Fit-content mode: body sits in the clip and the panel follows it.
@@ -5692,26 +5872,13 @@ function Library:CreateWindow(opts)
             Parent = body,
         })
 
-        -- Recolor everything tied to the theme / panel tone
+        -- Recolor what is not covered by the shared theme hooks (badge, lock, scrollbar)
         local function paint()
             local t = tone()
-            frame.BackgroundColor3 = CARD_BG()
-            wash.BackgroundColor3 = t
-            chip.BackgroundColor3 = t
-            chipStroke.Color = t
             badge.BackgroundColor3 = t
             badge.TextColor3 = t
-            if chipIcon:IsA("ImageLabel") then
-                chipIcon.ImageColor3 = t
-            elseif chipIcon:IsA("TextLabel") then
-                chipIcon.TextColor3 = t
-            end
             if lockImg then lockImg.ImageColor3 = locked and t or Theme.TextDim end
-            line.BackgroundColor3 = Theme.Stroke
-            fTitle.TextColor3 = Theme.Text
-            if subLbl then subLbl.TextColor3 = Theme.TextDim end
-            border.Color = Theme.Stroke
-            scroller.ScrollBarImageColor3 = Theme.Stroke
+            scroller.ScrollBarImageColor3 = Theme.Accent
         end
         table.insert(self._hooks, paint)
 
@@ -5733,14 +5900,20 @@ function Library:CreateWindow(opts)
             return (w > 0) and (w / width) or 1
         end
 
+        local float   -- the container, created below (the animations read its Scale)
         local animId = 0
         local function setCollapsed(c, instant)
             collapsed = c
             animId += 1
             local id = animId
             Window:_set("min/float/" .. title, c)
-            Tween(chevron, { Rotation = c and 90 or 0 }, instant and 0 or 0.2)
-            Tween(line, { BackgroundTransparency = c and 1 or 0.35 }, instant and 0 or 0.2)
+            local function T(obj, props, time, style, dir)
+                return Tween(obj, props, instant and 0 or time, style, dir)
+            end
+            -- Chevron spins with a little overshoot, accent line and header fill follow
+            T(chevron, { Rotation = c and 90 or 0 }, 0.32, Enum.EasingStyle.Back)
+            T(line, { BackgroundTransparency = c and 1 or 0 }, 0.2)
+            T(hFill, { Size = UDim2.new(1, 0, 0, headerH + (c and 0 or RADIUS)) }, 0.26, Enum.EasingStyle.Quint)
             local full = customH or (body.AbsoluteSize.Y / pxScale())
             if instant then
                 clip.Visible = not c
@@ -5748,18 +5921,30 @@ function Library:CreateWindow(opts)
                 clip.Size = UDim2.new(1, 0, 0, (not c and customH) or 0)
                 return
             end
+            -- Minimize / restore: the body folds, and the whole card squashes a little
+            -- and springs back so it feels physical
+            Tween(fscale, { Scale = float.Scale * (c and 0.97 or 0.985) }, 0.1)
+            task.delay(0.1, function()
+                if id == animId then
+                    Tween(fscale, { Scale = float.Scale }, 0.34, Enum.EasingStyle.Back)
+                end
+            end)
+            setShadow(c and 0.55 or 1.3, 0.12)
+            task.delay(0.14, function()
+                if id == animId then setShadow(1, 0.3) end
+            end)
             clip.AutomaticSize = Enum.AutomaticSize.None
             if c then
                 clip.Size = UDim2.new(1, 0, 0, full)
-                Tween(clip, { Size = UDim2.new(1, 0, 0, 0) }, 0.22)
-                task.delay(0.23, function()
+                Tween(clip, { Size = UDim2.new(1, 0, 0, 0) }, 0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
+                task.delay(0.3, function()
                     if id == animId then clip.Visible = false end
                 end)
             else
                 clip.Visible = true
                 clip.Size = UDim2.new(1, 0, 0, 0)
-                Tween(clip, { Size = UDim2.new(1, 0, 0, full) }, 0.26)
-                task.delay(0.27, function()
+                Tween(clip, { Size = UDim2.new(1, 0, 0, full) }, 0.32, Enum.EasingStyle.Quint)
+                task.delay(0.34, function()
                     if id == animId then
                         if customH then
                             clip.Size = UDim2.new(1, 0, 0, customH)
@@ -5777,8 +5962,13 @@ function Library:CreateWindow(opts)
             Window:_set("lock/float/" .. title, l)
             if lockImg then
                 lockImg.Image = GetIcon(l and "lock" or "lock-open") or ""
-                Tween(lockImg, { ImageColor3 = l and tone() or Theme.TextDim }, 0.15)
+                lockImg.Rotation = l and -25 or 25
+                Tween(lockImg, { ImageColor3 = l and tone() or Theme.TextDim, Rotation = 0 }, 0.4, Enum.EasingStyle.Back)
             end
+            -- Border flashes when the panel is locked / unlocked
+            border.Thickness = 2.4
+            border.Transparency = 0
+            Tween(border, { Thickness = 1.4, Transparency = 0.3 }, 0.4)
         end
 
         -- Keep the panel on screen and pull it to an edge when it is close
@@ -5796,7 +5986,7 @@ function Library:CreateWindow(opts)
             return target
         end
 
-        local float = NewContainer(body, "float/" .. title)
+        float = NewContainer(body, "float/" .. title)
         float.Frame, float.UIScale, float.DefaultPos = frame, fscale, defP
         float.Name, float.Scale = title, fscale.Scale
         float.DefaultWidth = o.Width or 190
@@ -5809,20 +5999,31 @@ function Library:CreateWindow(opts)
             shadow.ZIndex = Window._floatZ - 1
         end
 
-        -- Hover: border picks up the panel tone
+        -- Hover: the border gets brighter and a touch thicker, the shadow deepens
         frame.MouseEnter:Connect(function()
-            Tween(border, { Color = tone(), Transparency = 0.45 }, 0.15)
+            Tween(border, { Transparency = 0.1, Thickness = 1.8 }, 0.18)
+            setShadow(1.15, 0.2)
         end)
         frame.MouseLeave:Connect(function()
-            Tween(border, { Color = Theme.Stroke, Transparency = 0.15 }, 0.2)
+            Tween(border, { Transparency = 0.3, Thickness = 1.4 }, 0.25)
+            setShadow(1, 0.25)
+        end)
+        -- Header hover: fill picks up a faint accent wash
+        fHeader.MouseEnter:Connect(function()
+            Tween(hFill, { BackgroundColor3 = Theme.BgPanel:Lerp(Theme.Accent, 0.08) }, 0.15)
+        end)
+        fHeader.MouseLeave:Connect(function()
+            Tween(hFill, { BackgroundColor3 = Theme.BgPanel }, 0.2)
         end)
 
         -- Drag by the header (blocked while locked); the panel lifts while dragging
         TrackDrag(fHeader, function()
             toFront()
+            Tween(hFill, { BackgroundColor3 = Theme.BgPanel:Lerp(Theme.Accent, 0.16) }, 0.08)
             if not locked then
                 setShadow(1.5, 0.15)
                 Tween(fscale, { Scale = float.Scale * 1.015 }, 0.15)
+                Tween(border, { Transparency = 0, Thickness = 2 }, 0.15)
             end
             return { x = frame.Position.X.Offset, y = frame.Position.Y.Offset, locked = locked }
         end, function(d, ctx)
@@ -5833,9 +6034,11 @@ function Library:CreateWindow(opts)
                 math.round(math.clamp(ctx.y + d.Y, 0, v.Y - 40))
             )
         end, function(ctx)
+            Tween(hFill, { BackgroundColor3 = Theme.BgPanel:Lerp(Theme.Accent, 0.08) }, 0.2)
             if ctx.locked then return end
             setShadow(1, 0.25)
-            Tween(fscale, { Scale = float.Scale }, 0.2)
+            Tween(fscale, { Scale = float.Scale }, 0.3, Enum.EasingStyle.Back)
+            Tween(border, { Transparency = 0.3, Thickness = 1.4 }, 0.25)
             local p = settle(true)
             Window:_set("pos/float/" .. title, { p.X.Offset, p.Y.Offset })
         end)
@@ -5908,21 +6111,43 @@ function Library:CreateWindow(opts)
             end
         end
 
-        function float:SetVisible(v)
+        -- Open / close: the panel rises and pops in with a little overshoot, its border
+        -- and shadow fade in; closing sinks and shrinks it first, then hides it
+        local openId = 0
+        function float:SetVisible(v, instant)
+            v = v and true or false
+            if v == visible and frame.Visible == v and not instant then return end
             visible = v
+            openId += 1
+            local id = openId
             if v then
                 frame.Visible = true
                 toFront()
-                fscale.Scale = float.Scale * 0.94
-                setShadow(0.2)
-                Tween(fscale, { Scale = float.Scale }, 0.26, Enum.EasingStyle.Back)
-                setShadow(1, 0.3)
-                task.defer(settle, false)
+                fscale.Scale = float.Scale * 0.88
+                border.Transparency = 1
+                setShadow(0, 0)
+                task.defer(function()
+                    if id ~= openId then return end
+                    local rest = settle(false)
+                    frame.Position = rest + UDim2.fromOffset(0, 16)
+                    Tween(frame, { Position = rest }, 0.38, Enum.EasingStyle.Quint)
+                    Tween(fscale, { Scale = float.Scale }, 0.4, Enum.EasingStyle.Back)
+                    Tween(border, { Transparency = 0.3 }, 0.35)
+                    setShadow(1, 0.4)
+                end)
             else
-                Tween(fscale, { Scale = float.Scale * 0.95 }, 0.12)
-                setShadow(0.2, 0.12)
-                task.delay(0.13, function()
-                    if not visible then frame.Visible = false end
+                local rest = frame.Position
+                Tween(frame, { Position = rest + UDim2.fromOffset(0, 10) }, 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+                Tween(fscale, { Scale = float.Scale * 0.9 }, 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+                Tween(border, { Transparency = 1 }, 0.16)
+                setShadow(0, 0.16)
+                task.delay(0.2, function()
+                    if id ~= openId then return end
+                    frame.Visible = false
+                    -- Back to the rest state so the next open (and saved position) is clean
+                    frame.Position = rest
+                    fscale.Scale = float.Scale
+                    border.Transparency = 0.3
                 end)
             end
         end
@@ -5944,6 +6169,9 @@ function Library:CreateWindow(opts)
             badge.Text = txt
             badge.Visible = txt ~= ""
             if txt ~= "" then
+                -- The pill pops when its text changes
+                badgeScale.Scale = 0.6
+                Tween(badgeScale, { Scale = 1 }, 0.4, Enum.EasingStyle.Back)
                 fTitle.AutomaticSize = Enum.AutomaticSize.X
                 fTitle.Size = UDim2.new(0, 0, 1, 0)
                 task.defer(function()
@@ -5960,6 +6188,13 @@ function Library:CreateWindow(opts)
         end
         function float:SetAccent(c)
             o.Accent = typeof(c) == "Color3" and c or nil
+            if o.Accent then
+                pipGrad.Enabled = false
+                Tween(pip, { BackgroundColor3 = o.Accent }, 0.25)
+            else
+                pipGrad.Enabled = true
+                pip.BackgroundColor3 = Color3.new(1, 1, 1)
+            end
             paint()
         end
 
@@ -5992,6 +6227,15 @@ function Library:CreateWindow(opts)
         paint()
 
         table.insert(self.Floats, float)
+
+        -- Intro: panels that start visible play the same open animation
+        if visible then
+            task.defer(function()
+                visible = false
+                frame.Visible = false
+                float:SetVisible(true)
+            end)
+        end
         return float
     end
 
@@ -6595,10 +6839,12 @@ function Library:CreateWindow(opts)
             Callback = function(name)
                 -- Ignore the first call made while the selector is being built
                 if not ready then return end
-                if name ~= "Custom" and name ~= self._accentName then
-                    self:SetTheme(name)
-                    if picker1 then picker1:SetColor(Theme.Accent, true) end
-                    if picker2 then picker2:SetColor(Theme.Accent2, true) end
+                if name == "Custom" then
+                    -- Keep the colors on screen and mark them as the custom theme
+                    self:_applyTheme("Custom", Theme.Accent, Theme.Accent2, true)
+                else
+                    -- Every pick applies live and overwrites the saved theme
+                    self:_applyTheme(name, nil, nil, false)
                 end
             end,
         })
@@ -6614,15 +6860,15 @@ function Library:CreateWindow(opts)
         picker1 = g:CreateColorPicker({
             Name = "Color 1", Default = Theme.Accent, Swatches = sw1, Flag = "ui/pick1",
             Callback = function(c)
-                self:SetAccentColors(c, nil)
+                self:_applyTheme("Custom", c, nil, true)
                 if themeSel then themeSel:Set("Custom", true) end
             end,
         })
         picker2 = g:CreateColorPicker({
             Name = "Color 2", Default = Theme.Accent2, Swatches = sw2, Flag = "ui/pick2",
             Callback = function(c)
-                self:SetAccentColors(nil, c)
-                themeSel:Set("Custom", true)
+                self:_applyTheme("Custom", nil, c, true)
+                if themeSel then themeSel:Set("Custom", true) end
             end,
         })
         -- Pickers always start on the current theme colors
