@@ -133,30 +133,58 @@ applyTheme(Stux.Themes.Stux)
 -- Capa de vidrio que recibe cada color de fondo con tema
 local ROLE_T = { Surface = "Surface", Field = "Field", Hover = "Hover", Stroke = "StrokeLine", Background = "Main", Sidebar = "Side" }
 
-local Registry = setmetatable({}, { __mode = "k" })    -- obj -> {prop = colorKey}
-local TRegistry = setmetatable({}, { __mode = "k" })   -- obj -> {prop = transparencyKey}
-local Gradients = setmetatable({}, { __mode = "k" })
+-- Themed objects are kept in STRONG tables. Weak tables lose objects that have no other Lua
+-- reference (anonymous frames, strokes, gradients), and those never changed color again.
+-- Entries are removed when the instance is destroyed.
+local Registry = {}    -- obj -> {prop = colorKey}
+local TRegistry = {}   -- obj -> {prop = transparencyKey}
+local Gradients = {}   -- gradient -> true
 local Refreshers = {}
+local tracked = {}
+
+local function track(o)
+	if tracked[o] then return end
+	tracked[o] = true
+	pcall(function()
+		local c
+		c = o.Destroying:Connect(function()
+			Registry[o], TRegistry[o], Gradients[o], tracked[o] = nil, nil, nil, nil
+			if c then c:Disconnect() end
+		end)
+	end)
+end
+
+-- Drops entries of instances that no longer have a parent (destroyed)
+local function pruneThemed()
+	for _, tbl in ipairs({ Registry, TRegistry, Gradients }) do
+		for o in pairs(tbl) do
+			if o.Parent == nil then tbl[o] = nil; tracked[o] = nil end
+		end
+	end
+end
 
 local function Bind(o, prop, key)
 	Registry[o] = Registry[o] or {}
 	Registry[o][prop] = key
+	track(o)
 	o[prop] = Stux.Theme[key]
 end
 
 local function BindT(o, prop, key)
 	TRegistry[o] = TRegistry[o] or {}
 	TRegistry[o][prop] = key
+	track(o)
 	o[prop] = Stux.Theme.T[key]
 end
 
-local function AccentSeq()
-	local a, b = Stux.Theme.Accent, Stux.Theme.Accent2
+local function AccentSeq(a, b)
+	a, b = a or Stux.Theme.Accent, b or Stux.Theme.Accent2
 	return ColorSequence.new({ ColorSequenceKeypoint.new(0, a), ColorSequenceKeypoint.new(0.5, b), ColorSequenceKeypoint.new(1, a) })
 end
 
 local function BindGradient(g)
 	Gradients[g] = true
+	track(g)
 	g.Color = AccentSeq()
 	return g
 end
@@ -178,27 +206,53 @@ do
 	end)
 end
 
+local themeToken = 0
 function Stux:SetTheme(name, noSave)
 	if type(name) == "table" then name = name[1] end
 	local t = self.Themes[name]
 	if not t then return false end
+	local oldA, oldB = Stux.Theme.Accent, Stux.Theme.Accent2
 	applyTheme(t)
+	pruneThemed()
+	-- the first apply (restoring the saved theme) is instant; picks made later glide
+	local instant = noSave == true
+	local info = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 	for o, props in pairs(Registry) do
-		if o.Parent then
-			for p, key in pairs(props) do
-				pcall(function() o[p] = t[key] end)
+		for p, key in pairs(props) do
+			local v = t[key]
+			if v ~= nil then
+				if instant or typeof(v) ~= "Color3" then
+					pcall(function() o[p] = v end)
+				else
+					pcall(function() TweenService:Create(o, info, { [p] = v }):Play() end)
+				end
 			end
 		end
 	end
 	for o, props in pairs(TRegistry) do
-		if o.Parent then
-			for p, key in pairs(props) do
-				pcall(function() o[p] = t.T[key] end)
-			end
+		for p, key in pairs(props) do
+			pcall(function() o[p] = t.T[key] end)
 		end
 	end
-	for g in pairs(Gradients) do
-		if g.Parent then g.Color = AccentSeq() end
+	-- animated gradients: blend from the old accent pair to the new one
+	themeToken = themeToken + 1
+	local my = themeToken
+	local newA, newB = t.Accent, t.Accent2
+	if instant then
+		local seq = AccentSeq(newA, newB)
+		for g in pairs(Gradients) do pcall(function() g.Color = seq end) end
+	else
+		task.spawn(function()
+			local t0 = os.clock()
+			while themeToken == my do
+				local k = math.min((os.clock() - t0) / 0.3, 1)
+				local e = 1 - (1 - k) ^ 3
+				local seq = AccentSeq(oldA:Lerp(newA, e), oldB:Lerp(newB, e))
+				for g in pairs(Gradients) do pcall(function() g.Color = seq end) end
+				if k >= 1 then break end
+				RunService.Heartbeat:Wait()
+			end
+		end)
 	end
 	for _, fn in ipairs(Refreshers) do pcall(fn) end
 	local w = self.Window
@@ -3044,7 +3098,18 @@ function Window:CreateStealBar(o)
 	end
 	applyState()
 	table.insert(Refreshers, function()
-		if holder.Parent then paintCard(); applyState(); render() end
+		if not holder.Parent then return end
+		paintCard(); render()
+		activeFx = state == "active"
+		pulse.Visible, shimmer.Visible = activeFx, activeFx
+		-- the status dot glides to the new theme color; a tiny pop shows the change
+		Tween(dot, 0.3, { BackgroundColor3 = colorFor(state) })
+		if bar.visible then
+			Tween(scale, 0.1, { Scale = win.BaseScale * 1.05 })
+			task.delay(0.12, function()
+				if holder.Parent and bar.visible then Tween(scale, 0.25, { Scale = win.BaseScale }, Enum.EasingStyle.Back) end
+			end)
+		end
 	end)
 
 	function bar:SetTitle(t) title = tostring(t); render() end
